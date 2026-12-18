@@ -69,3 +69,6 @@ artifacts/
 .orbo-dependencies.json
 container-images.json
 .secrets/
+
+# Python test-env created by CI-style harness runs.
+.venv-ci/
