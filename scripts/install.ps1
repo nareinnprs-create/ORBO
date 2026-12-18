@@ -480,7 +480,7 @@ function Test-OrboRequiredKeys {
   } else {
     Write-OrboInfo '  KEY_ENCRYPTION_KEY: set'
   }
-  if (Test-OrboRequiredKey -Name 'INTELLIGENCE_API_KEY' -Hint 'from: npx --yes copilotkit@latest login && npx --yes copilotkit@latest project select') { $problems = $true }
+  if (Test-OrboRequiredKey -Name 'ORBO_INTELLIGENCE_API_KEY' -Hint 'from: npx --yes copilotkit@latest login && npx --yes copilotkit@latest project select') { $problems = $true }
   if (Test-OrboRequiredKey -Name 'OPENAI_API_KEY,ANTHROPIC_API_KEY,GOOGLE_API_KEY,CLAUDE_CODE_OAUTH_TOKEN' -AnyOf -Label 'model key' -Hint 'set OPENAI_API_KEY (or ANTHROPIC_API_KEY / GOOGLE_API_KEY)') { $problems = $true }
   $singleUser = Get-OrboSetting -Name 'ORBO_SINGLE_USER' -Fallback ''
   if ($singleUser -cne 'true') {

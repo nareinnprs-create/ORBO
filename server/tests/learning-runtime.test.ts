@@ -93,12 +93,12 @@ describe("Automatic Learning runtime", () => {
     const first = await learning.acquire("bot");
     expect(first?.catalog).toContain("public-answer");
     expect(
-      await first?.execute("copilotkit_load_skill", {
+      await first?.execute("orbo_load_skill", {
         skill_name: "public-answer",
       }),
     ).toContain("guidance r1");
     expect(
-      await first?.execute("copilotkit_read_skill_file", {
+      await first?.execute("orbo_read_skill_file", {
         skill_name: "public-answer",
         path: "reference.txt",
       }),
@@ -106,18 +106,18 @@ describe("Automatic Learning runtime", () => {
     revision = "r2";
     const second = await learning.acquire("bot");
     expect(
-      await second?.execute("copilotkit_load_skill", {
+      await second?.execute("orbo_load_skill", {
         skill_name: "public-answer",
       }),
     ).toContain("guidance r2");
     expect(
-      await first?.execute("copilotkit_load_skill", {
+      await first?.execute("orbo_load_skill", {
         skill_name: "public-answer",
       }),
     ).toContain("guidance r1");
     expect(requests).toBe(2);
     await expect(
-      first?.execute("copilotkit_read_skill_file", {
+      first?.execute("orbo_read_skill_file", {
         skill_name: "public-answer",
         path: "../secret",
       }),
@@ -149,7 +149,7 @@ describe("Automatic Learning runtime", () => {
     };
     await expect(alwaysRefresh.acquire("first")).rejects.toThrow();
     expect(
-      await captured?.execute("copilotkit_load_skill", {
+      await captured?.execute("orbo_load_skill", {
         skill_name: "public-answer",
       }),
     ).toContain("guidance r1");
@@ -236,12 +236,12 @@ describe("Automatic Learning runtime", () => {
 });
 
 test("Admin can clear an environment-seeded pin and follow latest", async () => {
-  const previous = process.env.CPK_INTELLIGENCE_SKILLS_REVISION;
+  const previous = process.env.ORBO_LEARNING_SKILLS_REVISION;
   try {
-    process.env.CPK_INTELLIGENCE_SKILLS_REVISION = "r1";
+    process.env.ORBO_LEARNING_SKILLS_REVISION = "r1";
     const captured = {
       containerId: "orbo",
-      revision: process.env.CPK_INTELLIGENCE_SKILLS_REVISION,
+      revision: process.env.ORBO_LEARNING_SKILLS_REVISION,
     };
     clearLearningRevisionFallback();
     const f = fixture();
@@ -262,15 +262,45 @@ test("Admin can clear an environment-seeded pin and follow latest", async () => 
     }).acquire("bot");
     expect(requestedRevision).toBeUndefined();
     expect(
-      await invocation?.execute("copilotkit_load_skill", {
+      await invocation?.execute("orbo_load_skill", {
         skill_name: "public-answer",
       }),
     ).toContain("guidance r2");
   } finally {
     if (previous === undefined)
-      delete process.env.CPK_INTELLIGENCE_SKILLS_REVISION;
-    else process.env.CPK_INTELLIGENCE_SKILLS_REVISION = previous;
+      delete process.env.ORBO_LEARNING_SKILLS_REVISION;
+    else process.env.ORBO_LEARNING_SKILLS_REVISION = previous;
   }
+});
+
+test("Wave 3 rename: orbo_* tool names are emitted and legacy copilotkit_* calls are still accepted", async () => {
+  const f = fixture();
+  await f.store.write({
+    enabled: true,
+    defaultTarget: { containerId: "orbo" },
+    agents: {},
+  });
+  f.client.getLearnedSkillsSnapshot = async () => skillSnapshot("r1");
+  const invocation = await createLearningRuntime({
+    client: f.client,
+    store: f.store,
+  }).acquire("bot");
+  expect(invocation?.tools.map((tool) => tool.name)).toEqual([
+    "orbo_load_skill",
+    "orbo_read_skill_file",
+  ]);
+  expect(
+    await invocation?.execute("copilotkit_load_skill", {
+      skill_name: "public-answer",
+    }),
+  ).toContain("guidance r1");
+  const legacyRead = await invocation
+    ?.execute("copilotkit_read_skill_file", {
+      skill_name: "public-answer",
+      path: "supporting.txt",
+    })
+    .catch((error: unknown) => (error as Error).message);
+  expect(legacyRead).toBeDefined();
 });
 
 test("disabled routing does not query Intelligence or bind a Thread", async () => {

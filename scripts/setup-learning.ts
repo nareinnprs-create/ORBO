@@ -8,7 +8,7 @@ import {
   setupSelfHostedLearning,
 } from "./self-hosted-learning";
 
-const CONTAINER = "CPK_INTELLIGENCE_LEARNING_CONTAINER_ID";
+const CONTAINER = "ORBO_LEARNING_CONTAINER_ID";
 const MANAGED_API = "https://api.intelligence.copilotkit.ai";
 type CliResult = { exitCode: number; stdout: string };
 type RunCli = (args: string[], directory: string) => Promise<CliResult>;
@@ -150,12 +150,12 @@ export async function setupLearning(
   const effective = (name: string) =>
     (environment[name] || values[name] || "").trim();
   if (effective(CONTAINER)) return "preserved";
-  if (effective("INTELLIGENCE_API_KEY")) {
+  if (effective("ORBO_INTELLIGENCE_API_KEY")) {
     throw new Error(
       "An ORBO runtime key is already configured. It was preserved. Create a container in that key's Intelligence project and assign it in Admin → Automatic Learning; this helper cannot prove which project a manually supplied key belongs to.",
     );
   }
-  const apiUrl = intelligenceApiOrigin(effective("INTELLIGENCE_API_URL"));
+  const apiUrl = intelligenceApiOrigin(effective("ORBO_INTELLIGENCE_API_URL"));
   if (apiUrl !== MANAGED_API) {
     const connection = await (options.setupSelfHosted ?? interactiveSelfHosted)(
       apiUrl,
@@ -179,8 +179,8 @@ export async function setupLearning(
       envPath,
       upsert(
         upsert(
-          upsert(current, "INTELLIGENCE_API_URL", apiUrl),
-          "INTELLIGENCE_API_KEY",
+          upsert(current, "ORBO_INTELLIGENCE_API_URL", apiUrl),
+          "ORBO_INTELLIGENCE_API_KEY",
           connection.apiKey,
         ),
         CONTAINER,
@@ -204,7 +204,7 @@ export async function setupLearning(
     );
   }
   // A saved record alone does not prove a stale CPK key belongs to it. Re-provision here.
-  // CLI project select removes INTELLIGENCE_API_KEY, hence the precondition above.
+  // CLI project select removes ORBO_INTELLIGENCE_API_KEY, hence the precondition above.
   const provision = await run(
     ["project", "select", "--project", projectId, "--json"],
     directory,
@@ -257,20 +257,20 @@ export async function setupLearning(
   if (
     currentProject.projectId !== projectId ||
     provisioned[CONTAINER] ||
-    provisioned.INTELLIGENCE_API_KEY
+    provisioned.ORBO_INTELLIGENCE_API_KEY
   ) {
     throw new Error(
       "Setup configuration changed while provisioning. It was preserved; inspect .env and run this helper again.",
     );
   }
-  const key = provisioned.CPK_INTELLIGENCE_API_KEY?.trim();
+  const key = provisioned.CPK_ORBO_INTELLIGENCE_API_KEY?.trim();
   if (!key?.startsWith("cpk-")) {
     throw new Error(
       "The CLI did not write a runtime key. Run project select and this helper again.",
     );
   }
   const content = upsert(
-    upsert(current, "INTELLIGENCE_API_KEY", key),
+    upsert(current, "ORBO_INTELLIGENCE_API_KEY", key),
     CONTAINER,
     "orbo",
   );

@@ -5,13 +5,13 @@ import {
   readSkillFile,
   SkillRegistry,
 } from "@copilotkit/runtime/internal/learned-skills";
-import type { CopilotKitIntelligence } from "@copilotkit/runtime/v2";
 import { z } from "zod";
 import type {
   LearningDeliveryStatus,
   LearningSettings,
   LearningTarget,
 } from "../../../shared/learning";
+import type { OrboIntelligenceLike } from "../copilot-layer/thread-store";
 import type { LearningSettingsStore } from "./settings";
 
 // This published internal export is pinned to runtime 1.73.1. Keep its use here: the SDK owns
@@ -26,21 +26,34 @@ export type AcquireLearnedSkills = (
   signal?: AbortSignal,
 ) => Promise<LearnedSkillInvocation | undefined>;
 
+/**
+ * Wave 3 rename: ORBO now emits the `orbo_*` names. The old `copilotkit_*` names are accepted
+ * as a dual-accept compatibility window for retained transcripts and remote harnesses (see
+ * docs/planning/33-w0-sections/04-agents-naming.md D14: dual-accept, emit `orbo_*`, retire later).
+ */
+export const LOAD_SKILL_TOOL = "orbo_load_skill";
+export const READ_SKILL_FILE_TOOL = "orbo_read_skill_file";
+const LEGACY_LOAD_SKILL_TOOL = "copilotkit_load_skill";
+const LEGACY_READ_SKILL_FILE_TOOL = "copilotkit_read_skill_file";
+
+/** Every name a learned-skill tool is reserved under (current + legacy). */
 export const LEARNED_SKILL_TOOL_NAMES = new Set([
-  "copilotkit_load_skill",
-  "copilotkit_read_skill_file",
+  LOAD_SKILL_TOOL,
+  READ_SKILL_FILE_TOOL,
+  LEGACY_LOAD_SKILL_TOOL,
+  LEGACY_READ_SKILL_FILE_TOOL,
 ]);
 const skillArgs = z.object({ skill_name: z.string().min(1) }).strict();
 const fileArgs = skillArgs.extend({ path: z.string().min(1) }).strict();
 const skillTools: readonly Tool[] = [
   {
-    name: "copilotkit_load_skill",
+    name: LOAD_SKILL_TOOL,
     description:
       "Load a published learned Skill's instructions and supporting file names.",
     parameters: z.toJSONSchema(skillArgs),
   },
   {
-    name: "copilotkit_read_skill_file",
+    name: READ_SKILL_FILE_TOOL,
     description:
       "Read one supporting text file from a published learned Skill.",
     parameters: z.toJSONSchema(fileArgs),
@@ -79,6 +92,7 @@ function waitForSnapshot<T>(
 export function clearLearningRevisionFallback(
   environment: Record<string, string | undefined> = process.env,
 ): void {
+  delete environment.ORBO_LEARNING_SKILLS_REVISION;
   delete environment.CPK_INTELLIGENCE_SKILLS_REVISION;
 }
 
@@ -90,10 +104,13 @@ export type LearningThread = {
 
 export function createLearningRuntime(options: {
   store: LearningSettingsStore;
-  client: CopilotKitIntelligence;
+  client: OrboIntelligenceLike;
   freshnessWindowMs?: number;
 }) {
-  const { store, client } = options;
+  const { store, client: typedClient } = options;
+  // The SDK registry is typed against the retired nominal client class; the structural
+  // OrboIntelligence satisfies every method it calls (getLearnedSkillsSnapshot/Snapshots).
+  const client = typedClient as never as OrboIntelligenceLike;
   const registries = new Map<string, SkillRegistry>();
   const registryKey = (target: LearningTarget) =>
     JSON.stringify([target.containerId, target.revision]);
@@ -102,7 +119,7 @@ export function createLearningRuntime(options: {
     let registry = registries.get(key);
     if (!registry) {
       registry = new SkillRegistry({
-        client,
+        client: client as never,
         containerId: target.containerId,
         ...(target.revision ? { revision: target.revision } : {}),
         ...(options.freshnessWindowMs === undefined
@@ -128,10 +145,13 @@ export function createLearningRuntime(options: {
       catalog: snapshot.skills.length > 0 ? formatSkillCatalog(snapshot) : "",
       tools: snapshot.skills.length > 0 ? skillTools : [],
       execute: async (name, args) => {
-        if (name === "copilotkit_load_skill") {
+        if (name === LOAD_SKILL_TOOL || name === LEGACY_LOAD_SKILL_TOOL) {
           return loadSkill(snapshot, skillArgs.parse(args).skill_name);
         }
-        if (name === "copilotkit_read_skill_file") {
+        if (
+          name === READ_SKILL_FILE_TOOL ||
+          name === LEGACY_READ_SKILL_FILE_TOOL
+        ) {
           const parsed = fileArgs.parse(args);
           return readSkillFile(snapshot, parsed.skill_name, parsed.path);
         }
@@ -197,7 +217,7 @@ export function createLearningRuntime(options: {
       };
     },
     inspect: (
-      input: Parameters<CopilotKitIntelligence["getInspectorLearning"]>[0],
+      input: Parameters<OrboIntelligenceLike["getInspectorLearning"]>[0],
     ) => client.getInspectorLearning(input),
   };
 }

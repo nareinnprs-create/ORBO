@@ -14,6 +14,8 @@ Start with the root [README](../README.md), then use these references:
   - [Google Drive](plugins/google-drive.md)
   - [Notion](plugins/notion.md)
 - [Deployment](deployment.md): the container, what is in the image, minimum sizes, and the platform notes.
+- [Rollout](rollout.md): taking a deployment from running to company-wide — access, model gateway, pilot, and the owner decisions; [Employee quickstart](employee-quickstart.md): the one page sent to every employee.
+- [Backup and restore](backup-restore.md): `scripts/backup.sh`, rotation, automation, and the `KEY_ENCRYPTION_KEY` policy.
 - [Kubernetes](../deploy/charts/orbo-diya/README.md): the Helm chart, what a cluster needs before it, and the values that differ per cloud.
 - [Releasing](releasing.md): how a release is proposed, reviewed and published.
 - [Windows desktop signing](windows-signing.md): protected Azure Key Vault signing and verification of the app and NSIS installer.

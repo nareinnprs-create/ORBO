@@ -44,7 +44,7 @@ describe("health endpoint", () => {
     try {
       const args: unknown[] = Array.from({ length: 36 });
       args[0] = loadConfig(
-        testEnvironment({ INTELLIGENCE_API_URL: intelligence.url }),
+        testEnvironment({ ORBO_INTELLIGENCE_API_URL: intelligence.url }),
       );
       args[35] = { execute: async () => [] } as unknown as Database;
       const healthy = createApp(...(args as never[]));
@@ -72,7 +72,7 @@ describe("health endpoint", () => {
         loadConfig({
           ...testEnvironment({
             DATABASE_URL: "postgres://orbos-password@127.0.0.1:1/orbo",
-            INTELLIGENCE_API_URL: intelligence.url,
+            ORBO_INTELLIGENCE_API_URL: intelligence.url,
           }),
         }),
       );
@@ -102,8 +102,8 @@ describe("health endpoint", () => {
     const args: unknown[] = Array.from({ length: 36 });
     args[0] = loadConfig(
       testEnvironment({
-        INTELLIGENCE_API_URL: deadUrl,
-        INTELLIGENCE_API_KEY: "a-very-secret-intelligence-key",
+        ORBO_INTELLIGENCE_API_URL: deadUrl,
+        ORBO_INTELLIGENCE_API_KEY: "a-very-secret-intelligence-key",
       }),
     );
     args[35] = { execute: async () => [] } as unknown as Database;
@@ -130,7 +130,7 @@ describe("health endpoint", () => {
     try {
       const args: unknown[] = Array.from({ length: 36 });
       args[0] = loadConfig(
-        testEnvironment({ INTELLIGENCE_API_URL: intelligence.url }),
+        testEnvironment({ ORBO_INTELLIGENCE_API_URL: intelligence.url }),
       );
       args[35] = {
         execute: async () => {
@@ -157,7 +157,7 @@ describe("health endpoint", () => {
     try {
       const args: unknown[] = Array.from({ length: 36 });
       args[0] = loadConfig(
-        testEnvironment({ INTELLIGENCE_API_URL: intelligence.url }),
+        testEnvironment({ ORBO_INTELLIGENCE_API_URL: intelligence.url }),
       );
       args[35] = {
         execute: async () => [],

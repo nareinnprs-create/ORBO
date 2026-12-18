@@ -177,6 +177,31 @@ export function createResponsibilityStore(
         return row;
       });
     },
+    async setMilestone(ownerUserId, id, milestoneId, done) {
+      return database.transaction(async (transaction) => {
+        const existing = await owned(transaction, ownerUserId, id, true);
+        if (existing.status === "completed")
+          throw new ResponsibilityRefusedError(
+            "A completed responsibility cannot be changed.",
+          );
+        if (
+          !existing.milestones.some((milestone) => milestone.id === milestoneId)
+        )
+          throw new ResponsibilityRefusedError(
+            "That milestone does not exist.",
+          );
+        const milestones = existing.milestones.map((milestone) =>
+          milestone.id === milestoneId ? { ...milestone, done } : milestone,
+        );
+        const [row] = await transaction
+          .update(responsibilities)
+          .set({ milestones, updatedAt: new Date() })
+          .where(eq(responsibilities.id, id))
+          .returning();
+        if (!row) throw new ResponsibilityNotFoundError();
+        return row;
+      });
+    },
     async listRuns(ownerUserId, id) {
       await owned(database, ownerUserId, id);
       return database

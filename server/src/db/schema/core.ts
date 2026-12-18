@@ -519,9 +519,14 @@ export const attachments = pgTable(
   "attachments",
   {
     id: uuid("id").primaryKey().defaultRandom(),
-    channelId: text("channel_id")
-      .notNull()
-      .references(() => channels.id, { onDelete: "cascade" }),
+    /**
+     * Null for a Space PDF (`space_artifacts`), which has no channel and lives in the
+     * Spaces library instead (08 §7: one blob store for both). Channel attachments
+     * keep the cascade; the sweeper only touches rows whose channel scope it owns.
+     */
+    channelId: text("channel_id").references(() => channels.id, {
+      onDelete: "cascade",
+    }),
     uploadedBy: text("uploaded_by")
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),

@@ -58,6 +58,14 @@ export type EnterpriseOverview = {
   defaultDestinations: string[];
   mcpServers: { id: string; title: string; url: string }[];
   builtInModel: string | null;
+  /** Where built-in Bots send model requests; configured in the deployment's environment. */
+  modelGateway: {
+    provider: "openai" | "anthropic";
+    baseUrl: string | null;
+    configured: boolean;
+  };
+  /** Who may sign in: addresses outside these domains are refused when the list is set. */
+  join: { allowedDomains: string[] };
   scim: {
     configured: boolean;
     connectionId: string;
@@ -66,6 +74,13 @@ export type EnterpriseOverview = {
   };
   otel: { configured: boolean };
   actionRecordRetentionDays: number;
+};
+
+export type ModelGatewayProbe = {
+  reachable: boolean;
+  status: number | null;
+  latencyMs: number;
+  error: string | null;
 };
 
 export type ModelUsageSummary = {

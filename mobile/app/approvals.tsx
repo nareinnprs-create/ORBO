@@ -1,4 +1,4 @@
-import { Redirect, useLocalSearchParams } from "expo-router";
+import { Redirect, router, useLocalSearchParams } from "expo-router";
 import { useCallback, useState } from "react";
 import {
   Button,
@@ -8,8 +8,9 @@ import {
   TextInput,
   View,
 } from "react-native";
-import { type ApprovalInbox, api } from "../src/api";
+import { type ApprovalInbox, api, type SignInRequest } from "../src/api";
 import { authClient } from "../src/auth";
+import { card, muted, Section } from "../src/ui";
 import { useLoad } from "../src/use-load";
 export default function ApprovalsScreen() {
   const { requestId } = useLocalSearchParams<{ requestId?: string }>();
@@ -19,7 +20,16 @@ export default function ApprovalsScreen() {
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const load = useCallback(() => api<ApprovalInbox>("/api/approvals"), []);
   const inbox = useLoad(load, Boolean(session));
+  const loadSignIns = useCallback(
+    () => api<{ requests: SignInRequest[] }>("/api/sign-in-requests"),
+    [],
+  );
+  const signIns = useLoad(loadSignIns, Boolean(session));
   if (!session && !isPending) return <Redirect href="/" />;
+  const openSignIns = (signIns.data?.requests ?? []).filter(
+    (request) =>
+      !["signed_in", "failed", "cancelled", "expired"].includes(request.status),
+  );
   async function decide(
     id: string,
     decision: "allow_once" | "allow_always" | "deny",
@@ -66,9 +76,10 @@ export default function ApprovalsScreen() {
       contentContainerStyle={{ padding: 20, gap: 16 }}
       refreshControl={
         <RefreshControl
-          refreshing={inbox.pending}
+          refreshing={inbox.pending || signIns.pending}
           onRefresh={() => {
             void inbox.refresh();
+            void signIns.refresh();
           }}
         />
       }
@@ -76,9 +87,9 @@ export default function ApprovalsScreen() {
       <Text style={{ fontSize: 24, fontWeight: "600" }}>
         Questions and approvals
       </Text>
-      {(error || inbox.error) && (
+      {(error || inbox.error || signIns.error) && (
         <Text accessibilityRole="alert" style={{ color: "#b42318" }}>
-          {error || inbox.error}
+          {error || inbox.error || signIns.error}
         </Text>
       )}
       {inbox.data?.requests
@@ -128,6 +139,30 @@ export default function ApprovalsScreen() {
             />
           </View>
         ))}
+      {openSignIns.length > 0 && (
+        <Section title="Sign-in requests">
+          <Text style={muted}>
+            A Bot asked you to sign it in to a website. What you enter goes to
+            its browser, not the conversation.
+          </Text>
+          {openSignIns.map((request) => (
+            <View key={request.id} style={card}>
+              <Text style={{ fontWeight: "600" }}>{request.origin}</Text>
+              {request.reason ? <Text>{request.reason}</Text> : null}
+              <Text style={muted}>{request.status}</Text>
+              <Button
+                title="Sign in"
+                onPress={() =>
+                  router.push({
+                    pathname: "/sign-in",
+                    params: { requestId: request.id },
+                  })
+                }
+              />
+            </View>
+          ))}
+        </Section>
+      )}
       {inbox.data?.questions?.map((question) => (
         <View
           key={question.id}

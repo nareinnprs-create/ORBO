@@ -7,10 +7,10 @@ import * as React from "react";
 import useMeasure from "react-use-measure";
 import AgentOrb from "@/components/agents/orb/agent-orb";
 import { Composer } from "@/components/channels/composer";
-import { LoadingState } from "@/components/ui/states";
 import { Button } from "@/components/ui/button";
-import { currentUserQueryOptions, needsOnboarding } from "@/lib/auth/queries";
+import { LoadingState } from "@/components/ui/states";
 import { agentListQueryOptions } from "@/lib/agents/queries";
+import { currentUserQueryOptions, needsOnboarding } from "@/lib/auth/queries";
 import { appConfig } from "@/lib/generated/application-config";
 import { healthQueryOptions } from "@/lib/health/queries";
 import { completeOnboardingMutationOptions } from "@/lib/onboarding/mutations";
@@ -235,7 +235,74 @@ function FirstBotStep({
   );
 }
 
-const STEP_COUNT = 3;
+/**
+ * What using this deployment means, shown before the first Bot is picked.
+ *
+ * The deployment's rules (boundaries, audit, credential vault) are set by whoever runs it; this step
+ * makes the person entering them acknowledge the same three facts before the wizard finishes.
+ * Acceptance is recorded only by the onboarding completion itself (`POST /api/me/onboarding`), so
+ * there is one write and one timestamp to trust; a policy-versioned acceptance record is a server
+ * addition and belongs with it, not here.
+ */
+const POLICY_POINTS = [
+  "Bots act under the rules this deployment sets: boundaries, approvals and skills. Anything a rule does not allow is refused, and the refusal is recorded.",
+  "Every action a Bot takes is written to the deployment's audit trail with who started it, so administrators can see what happened and why.",
+  "Credentials and account connections are encrypted at rest on the deployment. Conversations with Bots are private to you; a Bot you publish to the team keeps each person's chats private.",
+] as const;
+
+function PolicyStep({
+  accepted,
+  onAccept,
+}: {
+  accepted: boolean;
+  onAccept: (accepted: boolean) => void;
+}) {
+  const id = React.useId();
+  return (
+    <div className="w-full flex flex-col items-center justify-center">
+      <h1 className="font-heading text-3xl font-medium tracking-tight max-w-md text-center">
+        Before you start
+      </h1>
+      <p className="mt-2 max-w-md text-center text-muted-foreground text-sm">
+        How {appConfig.brand.productName} handles your work here.
+      </p>
+      <div className="h-8" />
+      <ul className="flex w-full max-w-lg flex-col gap-3">
+        {POLICY_POINTS.map((point) => (
+          <li
+            className="rounded-lg border border-border bg-card p-4 text-sm text-pretty"
+            key={point}
+          >
+            {point}
+          </li>
+        ))}
+      </ul>
+      <div className="mt-6 flex w-full max-w-lg items-start gap-3 rounded-lg border border-border bg-card p-4">
+        <input
+          aria-describedby={`${id}-hint`}
+          checked={accepted}
+          className="mt-0.5 size-4 shrink-0 accent-diya-rich-teal"
+          id={id}
+          onChange={(event) => onAccept(event.target.checked)}
+          type="checkbox"
+        />
+        <div className="flex flex-col gap-1">
+          <label className="text-sm" htmlFor={id}>
+            I understand how Bots act on this deployment and that my actions are
+            audited.
+          </label>
+          {!accepted ? (
+            <p className="text-muted-foreground text-xs" id={`${id}-hint`}>
+              Tick to continue.
+            </p>
+          ) : null}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+const STEP_COUNT = 4;
 
 /** A pane arrives from the side the journey is moving toward, and leaves out the other. */
 const variants = {
@@ -256,9 +323,14 @@ function RouteComponent() {
   // The first Bot picked on the last step, carried out of the wizard as the app's opening
   // conversation. Null means the app opens at home, the way it always has.
   const [chosenId, setChosenId] = React.useState<string | null>(null);
+  // The policy step's acknowledgement. Not persisted across reloads: an unacknowledged reload
+  // simply shows the step again, which is the point of an acknowledgement.
+  const [policyAccepted, setPolicyAccepted] = React.useState(false);
   const [ref, bounds] = useMeasure();
 
   const last = step === STEP_COUNT - 1;
+  const policyStep = step === 2;
+  const blocked = policyStep && !policyAccepted;
 
   const go = (to: number) => {
     setDirection(to > step ? 1 : -1);
@@ -316,6 +388,11 @@ function RouteComponent() {
                     <WelcomeStep />
                   ) : step === 1 ? (
                     <ProviderStep />
+                  ) : policyStep ? (
+                    <PolicyStep
+                      accepted={policyAccepted}
+                      onAccept={setPolicyAccepted}
+                    />
                   ) : (
                     <FirstBotStep chosenId={chosenId} onChoose={setChosenId} />
                   )}
@@ -334,7 +411,7 @@ function RouteComponent() {
               >
                 <Button
                   className="w-full"
-                  disabled={complete.isPending}
+                  disabled={complete.isPending || blocked}
                   onClick={() => {
                     if (last) {
                       finish();

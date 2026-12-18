@@ -1,16 +1,16 @@
 import { expect, spyOn, test } from "bun:test";
-import { CopilotKitIntelligence } from "@copilotkit/runtime/v2";
 import { createActorAgentResolver } from "../src/agents/agent-resolver";
 import { createStallGuard } from "../src/channels/stall-guard";
 import { loadConfig } from "../src/config";
 import { mountCopilotRuntime } from "../src/copilot";
+import { OrboIntelligence } from "../src/copilot-layer/thread-store";
 import { createLearningSettingsStore } from "../src/learning/settings";
 import { testEnvironment } from "./support/environment";
 
 test("delegation creates its scratch Thread with the addressed Bot's Learning assignment before locking", async () => {
   const order: string[] = [];
   const reads = spyOn(
-    CopilotKitIntelligence.prototype,
+    OrboIntelligence.prototype,
     "getThread",
   ).mockImplementation(async () => {
     order.push("check-thread");
@@ -20,14 +20,14 @@ test("delegation creates its scratch Thread with the addressed Bot's Learning as
     throw error;
   });
   const created = spyOn(
-    CopilotKitIntelligence.prototype,
+    OrboIntelligence.prototype,
     "getOrCreateThread",
   ).mockImplementation(async (input) => {
     order.push("create-thread");
     return { thread: { id: input.threadId, name: null }, created: true };
   });
   const locked = spyOn(
-    CopilotKitIntelligence.prototype,
+    OrboIntelligence.prototype,
     "ɵacquireThreadLock",
   ).mockImplementation(async (input) => {
     order.push("lock");

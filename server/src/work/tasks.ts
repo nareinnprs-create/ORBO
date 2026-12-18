@@ -35,7 +35,12 @@ export type TaskStatus = "open" | "running" | "succeeded" | "failed";
  * `routine` producer, TD-05's namespace-by-convention); kinds are their own column now,
  * so the key namespace and the producer kind each say the one true thing about a row.
  */
-export type TaskProducerKind = "routine" | "proactive" | "finance" | "monitor";
+export type TaskProducerKind =
+  | "routine"
+  | "proactive"
+  | "finance"
+  | "monitor"
+  | "research";
 
 export type TaskProducer = { kind: TaskProducerKind; id: string };
 
@@ -129,6 +134,8 @@ export type TaskLedger = {
   ): Promise<TaskReceipt>;
   runForTask(taskId: string): Promise<TaskRun | null>;
   receiptForRun(runId: string): Promise<TaskReceipt | null>;
+  /** The task a key already names, or null — for reads that re-derive from it. */
+  findByKey(key: string): Promise<Task | null>;
   counts(): Promise<{ tasks: number; runs: number; receipts: number }>;
 };
 
@@ -346,6 +353,15 @@ export function createTaskLedger(
         .where(eq(taskEvents.runId, runId))
         .limit(1);
       return receipt ? toReceipt(receipt) : null;
+    },
+
+    async findByKey(key) {
+      const [task] = await database
+        .select()
+        .from(tasks)
+        .where(eq(tasks.key, key))
+        .limit(1);
+      return task ? toTask(task) : null;
     },
 
     async counts() {

@@ -1,22 +1,27 @@
-import { IconRefresh } from "@tabler/icons-react";
+import { IconDownload, IconRefresh } from "@tabler/icons-react";
 import { useQuery } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
-import { useState } from "react";
+import { useId, useState } from "react";
 import {
   PageEmpty,
   PageSection,
   PageShell,
 } from "@/components/layout/page-shell";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { useBotNames } from "@/lib/agents/bot-names";
 import {
-  DID_NOT_HAPPEN_EVENT_TYPES,
-  eventTypeFilter,
-  outcomeOf,
-  REFUSED_EVENT_TYPES,
-} from "@/lib/audit/outcome";
+  AUDIT_VIEWS,
+  type AuditFilters,
+  auditFilterSummary,
+  auditQuery,
+  EMPTY_FILTERS,
+} from "@/lib/audit/filters";
+import { outcomeOf } from "@/lib/audit/outcome";
 import { auditEventsQueryOptions } from "@/lib/audit/queries";
 import { silenceOf } from "@/lib/audit/silence";
+import { tryClient } from "@/lib/client";
 
 /**
  * Read surface for policy, computer, component, MCP, and credential audit events.
@@ -39,33 +44,66 @@ type AuditEvent = {
   createdAt: string;
 };
 
-/*
- * The saved views, built from the same lists the row label and colour are decided by.
- *
- * Written out by hand here and again below, they had already drifted: a refusal on one list and not
- * the other is a row drawn as "Allowed" or a row missing from the view somebody clicks to ask what
- * this deployment refused. See `@/lib/audit/outcome`, which is now the only place either question is
- * answered.
+/** The saved views live in `@/lib/audit/filters` so the page and its tests share one list. */
+
+/** Who the actor filter may name: a signed-in person, or the deployment's own actor. */
+type ActorOption = { id: string; label: string };
+
+/**
+ * The actor filter's suggestions come from the People page's query when the deployment has people,
+ * and from whoever actually appears in the loaded rows otherwise (single-user deployments have one
+ * actor and no People list). Free text is still accepted: an actor who has since left the roster
+ * still owns history.
  */
-const FILTERS = [
-  { label: "Everything", search: "" },
-  { label: "Computer actions", search: "?eventType=computer.action_allowed" },
-  { label: "Blocked", search: eventTypeFilter(REFUSED_EVENT_TYPES) },
-  {
-    label: "Did not happen",
-    search: eventTypeFilter(DID_NOT_HAPPEN_EVENT_TYPES),
-  },
-  {
-    label: "Nobody watching",
-    search: "?initiatorKind=routine,handoff,responsibility,memory",
-  },
-] as const;
+function useActorOptions(rows: AuditEvent[]): ActorOption[] {
+  const people = useQuery({
+    queryKey: ["audit-actor-options"],
+    queryFn: async () => {
+      const response = await tryClient("/api/admin/people?limit=100");
+      if (!response.ok)
+        return {
+          people: [] as { id: string; name: string | null; email: string }[],
+        };
+      return (await response.json()) as {
+        people: { id: string; name: string | null; email: string }[];
+      };
+    },
+    staleTime: 60_000,
+  });
+  const options = new Map<string, string>();
+  for (const person of people.data?.people ?? []) {
+    options.set(
+      person.id,
+      person.name ? `${person.name} (${person.email})` : person.email,
+    );
+  }
+  for (const event of rows) {
+    if (!event.actorUserId || options.has(event.actorUserId)) continue;
+    const actor =
+      typeof event.payload?.actor === "string" ? event.payload.actor : null;
+    options.set(
+      event.actorUserId,
+      actor ? `${actor} · ${event.actorUserId}` : event.actorUserId,
+    );
+  }
+  return [...options].map(([id, label]) => ({ id, label }));
+}
 
 function AuditPage() {
-  const [search, setSearch] = useState<string>(FILTERS[0].search);
+  const [viewSearch, setViewSearch] = useState<string>(AUDIT_VIEWS[0].search);
+  const [filters, setFilters] = useState<AuditFilters>(EMPTY_FILTERS);
+  const actorListId = useId();
+  const search = auditQuery(viewSearch, filters);
   const events = useQuery(auditEventsQueryOptions(search));
   const rows = (events.data?.events ?? []) as AuditEvent[];
   const nameFor = useBotNames();
+  const actors = useActorOptions(rows);
+  const filtered =
+    viewSearch !== AUDIT_VIEWS[0].search ||
+    Boolean(filters.from || filters.to || filters.actorUserId.trim());
+  const hasExtraFilters = Boolean(
+    filters.from || filters.to || filters.actorUserId.trim(),
+  );
 
   return (
     /*
@@ -87,19 +125,113 @@ function AuditPage() {
     >
       <PageSection>
         <div className="flex flex-wrap gap-2">
-          {FILTERS.map((filter) => (
+          {AUDIT_VIEWS.map((filter) => (
             <Button
               key={filter.label}
-              onClick={() => setSearch(filter.search)}
+              onClick={() => setViewSearch(filter.search)}
               size="sm"
               type="button"
               /* The fill is the state, as on every other set of switches in the app. */
-              variant={search === filter.search ? "default" : "outline"}
+              variant={viewSearch === filter.search ? "default" : "outline"}
             >
               {filter.label}
             </Button>
           ))}
         </div>
+
+        <form
+          className="mt-4 flex flex-wrap items-end gap-3"
+          onSubmit={(event) => {
+            event.preventDefault();
+            // Read the date fields from the submitted form: they are uncontrolled, so a date the
+            // person typed is never lost to a re-render between keystrokes. Read through the
+            // elements rather than FormData: one DOM implementation in tests does not build it.
+            const form = event.currentTarget;
+            const value = (name: string) =>
+              (
+                form.elements.namedItem(name) as HTMLInputElement | null
+              )?.value.trim() ?? "";
+            setFilters((current) => ({
+              ...current,
+              from: value("from"),
+              to: value("to"),
+              actorUserId: value("actor"),
+            }));
+          }}
+        >
+          <div className="flex flex-col gap-1">
+            <Label htmlFor={`${actorListId}-from`}>From</Label>
+            <Input
+              className="w-40"
+              defaultValue={filters.from}
+              id={`${actorListId}-from`}
+              name="from"
+              type="date"
+            />
+          </div>
+          <div className="flex flex-col gap-1">
+            <Label htmlFor={`${actorListId}-to`}>To</Label>
+            <Input
+              className="w-40"
+              defaultValue={filters.to}
+              id={`${actorListId}-to`}
+              name="to"
+              type="date"
+            />
+          </div>
+          <div className="flex min-w-56 flex-1 flex-col gap-1">
+            <Label htmlFor={`${actorListId}-actor`}>Started by (person)</Label>
+            <Input
+              id={`${actorListId}-actor`}
+              list={`${actorListId}-actors`}
+              name="actor"
+              placeholder="Name, email or id"
+            />
+            <datalist id={`${actorListId}-actors`}>
+              {actors.map((actor) => (
+                <option key={actor.id} value={actor.id} label={actor.label} />
+              ))}
+            </datalist>
+          </div>
+          <Button size="sm" type="submit" variant="outline">
+            Apply
+          </Button>
+          {filtered ? (
+            <Button
+              onClick={(event) => {
+                setViewSearch(AUDIT_VIEWS[0].search);
+                setFilters(EMPTY_FILTERS);
+                // The filter fields are uncontrolled; clearing them is done by hand.
+                const form = event.currentTarget.form;
+                for (const name of ["from", "to", "actor"]) {
+                  const field = form?.elements.namedItem(
+                    name,
+                  ) as HTMLInputElement | null;
+                  if (field) field.value = "";
+                }
+              }}
+              size="sm"
+              type="button"
+              variant="ghost"
+            >
+              Clear
+            </Button>
+          ) : null}
+          <a
+            className="inline-flex h-7 items-center gap-1 rounded-lg border border-border bg-background px-2.5 font-medium text-sm hover:bg-muted hover:text-foreground"
+            download={`orbo-audit-${new Date().toISOString().slice(0, 10)}.csv`}
+            href={`/api/admin/audit-events${search}${search ? "&" : "?"}format=csv`}
+            title={`Download every event matching this view (${auditFilterSummary(filters)}) as CSV`}
+          >
+            <IconDownload aria-hidden="true" className="size-3.5" />
+            Export CSV
+          </a>
+        </form>
+        {hasExtraFilters ? (
+          <p className="mt-2 text-muted-foreground text-xs">
+            Showing {auditFilterSummary(filters)}. Export carries these filters.
+          </p>
+        ) : null}
 
         {events.isPending ? null : events.isError ? (
           <p className="mt-4 text-destructive text-sm" role="alert">

@@ -20,7 +20,7 @@ const secrets = {
   DATABASE_URL: "postgres://orbo:orbo@127.0.0.1/orbo",
   OPENAI_API_KEY: "sk-secret",
   ORBO_COMPUTER_TOKEN: "computer-token",
-  INTELLIGENCE_API_KEY: "cpk-secret",
+  ORBO_INTELLIGENCE_API_KEY: "cpk-secret",
 } as const;
 
 const allowed = {
@@ -57,7 +57,7 @@ describe("what a command inherits", () => {
     expect(env).not.toHaveProperty("DATABASE_URL");
     expect(env).not.toHaveProperty("OPENAI_API_KEY");
     expect(env).not.toHaveProperty("ORBO_COMPUTER_TOKEN");
-    expect(env).not.toHaveProperty("INTELLIGENCE_API_KEY");
+    expect(env).not.toHaveProperty("ORBO_INTELLIGENCE_API_KEY");
     expect(JSON.stringify(env)).not.toContain("deployment-key");
     expect(JSON.stringify(env)).not.toContain("sk-secret");
   });

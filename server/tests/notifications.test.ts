@@ -1,12 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { Socket } from "node:net";
-import { inArray } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
 import type { MiddlewareHandler } from "hono";
 import { Hono } from "hono";
 import type { AppVariables } from "../src/auth/guards";
 import { createDatabase, type Database } from "../src/db/client";
-import { notifications } from "../src/db/schema";
+import { notifications, tasks } from "../src/db/schema";
 import { users } from "../src/db/schema/core";
 import {
   createNotificationRoutes,
@@ -361,6 +361,15 @@ describe.skipIf(!livePostgres)("notification store (Postgres)", () => {
       { id: owner, email: `${prefix}-owner@orbo.test` },
       { id: stranger, email: `${prefix}-stranger@orbo.test` },
     ]);
+    // `notifications.task_id` is a real FK to `tasks` (TD-08): the fixture task must exist.
+    const taskId = `${prefix}-task-1`;
+    await database.insert(tasks).values({
+      id: taskId,
+      key: `${prefix}:task-1`,
+      producerKind: "monitor",
+      producerId: `${prefix}-mon`,
+      scheduledFor: new Date("2026-09-02T00:00:00.000Z"),
+    });
     await database.insert(notifications).values([
       {
         id: `${prefix}-old`,
@@ -374,7 +383,7 @@ describe.skipIf(!livePostgres)("notification store (Postgres)", () => {
       {
         id: `${prefix}-new`,
         ownerUserId: owner,
-        taskId: "task-1",
+        taskId,
         title: "Newer",
         body: "newer body",
         read: false,
@@ -423,6 +432,7 @@ describe.skipIf(!livePostgres)("notification store (Postgres)", () => {
       await database
         .delete(notifications)
         .where(inArray(notifications.ownerUserId, [owner, stranger]));
+      await database.delete(tasks).where(eq(tasks.id, taskId));
       await database.delete(users).where(inArray(users.id, [owner, stranger]));
     }
   });

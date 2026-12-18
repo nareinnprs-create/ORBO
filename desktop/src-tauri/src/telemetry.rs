@@ -169,19 +169,18 @@ impl Telemetry {
 
     /// The exact process environment the desktop gives to Bun before runtime imports.
     ///
-    /// `CPK_TELEMETRY_ID` here does not describe ORBO: it is the literal name the third-party
-    /// runtime (`server/src/copilot.ts` telemetry + CopilotKit runtime v2) reads today, and it
-    /// goes away when the runtime removal lands. Everything ORBO owns is `ORBO_`-prefixed.
+    /// Wave 3: everything ORBO owns is `ORBO_`-prefixed. The retired third-party runtime's
+    /// `CPK_TELEMETRY_ID` / `COPILOTKIT_TELEMETRY_DISABLED` literals are no longer emitted; the
+    /// desktop server reads the same `ORBO_TELEMETRY_*` names this map carries.
     pub fn runtime_env(&self) -> std::collections::BTreeMap<String, String> {
         let mut env = std::collections::BTreeMap::new();
-        let Some(id) = self.install_id() else {
-            env.insert("COPILOTKIT_TELEMETRY_DISABLED".into(), "1".into());
+        let Some(_id) = self.install_id() else {
+            env.insert("ORBO_TELEMETRY_DISABLED".into(), "1".into());
             return env;
         };
         let Ok(context) = self.context.lock() else {
             return env;
         };
-        env.insert("CPK_TELEMETRY_ID".into(), id);
         env.insert("ORBO_TELEMETRY_SAMPLE_RATE".into(), "1".into());
         env.insert(
             "ORBO_DISTRIBUTION".into(),
@@ -1611,7 +1610,6 @@ mod tests {
         assert_eq!(
             env.keys().collect::<Vec<_>>().as_slice(),
             &[
-                "CPK_TELEMETRY_ID",
                 "ORBO_ARCH",
                 "ORBO_DISTRIBUTION",
                 "ORBO_ENGINE",
@@ -1621,7 +1619,6 @@ mod tests {
                 "ORBO_VERSION",
             ]
         );
-        assert_eq!(env["CPK_TELEMETRY_ID"], install_id);
         assert_eq!(env["ORBO_TELEMETRY_SAMPLE_RATE"], "1");
         assert_eq!(env["ORBO_DISTRIBUTION"], "desktop");
         assert_eq!(env["ORBO_VERSION"], "1.2.3");
@@ -1645,7 +1642,7 @@ mod tests {
         assert!(telemetry.install_id().is_none());
         assert_eq!(
             telemetry.runtime_env(),
-            BTreeMap::from([("COPILOTKIT_TELEMETRY_DISABLED".into(), "1".into())])
+            BTreeMap::from([("ORBO_TELEMETRY_DISABLED".into(), "1".into())])
         );
     }
 

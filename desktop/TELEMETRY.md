@@ -2,7 +2,7 @@
 
 Telemetry is disabled by default. It can be enabled explicitly with `ORBO_TELEMETRY_ENABLED=true` (or by naming `ORBO_TELEMETRY_URL`; naming a target is itself opt-in). `DO_NOT_TRACK=1` or `ORBO_TELEMETRY_DISABLED=true` always wins and disables both the desktop emitter and the runtime. All variables accept `true` or `1`. Quit and relaunch after changing the environment. Opting out removes pending desktop events and prevents recording or replay. The legacy names `COPILOTKIT_TELEMETRY_DISABLED` and `COPILOTKIT_TELEMETRY_URL` are honored in debug builds only and log a deprecation warning when read; release builds ignore them.
 
-The native emitter starts before credentials are available. It persists a random installation UUID and a bounded queue in the app's local data directory. It does not derive identity from the machine. The runtime receives the same UUID through `CPK_TELEMETRY_ID` (residue owned by the third-party runtime; removed with the runtime in the copilot-independence work) and uses the operator-configured sampling rate; opt-out still takes precedence.
+The native emitter starts before credentials are available. It persists a random installation UUID and a bounded queue in the app's local data directory. It does not derive identity from the machine. The server receives only the `ORBO_*` metadata (`ORBO_DISTRIBUTION`, `ORBO_VERSION`, `ORBO_PLATFORM`, `ORBO_ARCH`, `ORBO_ENGINE`, `ORBO_OS_VERSION`, `ORBO_TELEMETRY_SAMPLE_RATE`) and uses the operator-configured sampling rate; opt-out still takes precedence. The retired third-party runtime's `CPK_TELEMETRY_ID` / `COPILOTKIT_TELEMETRY_*` literals are no longer emitted (Wave 3).
 
 ## Event allowlist
 

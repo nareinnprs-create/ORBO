@@ -234,20 +234,19 @@ export function classifyAttachment(mimeType: string): AttachmentKind {
  *
  *   - Word and Excel put Office markup in the `text/html`. Their text is typed. Handled.
  *   - Google Sheets, Numbers, and every other source that behaves like Office without being it,
- *     take the second branch. Their IMAGE is attached and THEIR TEXT IS NOT TYPED — the same
- *     outcome "an image always wins" gave, arrived at by a different route.
+ *     take the second branch: PromptArea calls `onImagePaste`, so the image is attached, and the
+ *     text is not typed. The composer's image-paste handler (`stagePastedImage`) can see the whole
+ *     clipboard — its `text/plain` and `text/html`, which this `kinds`-only predicate never sees —
+ *     and decides there whether the image is the selection or merely accompanies text.
  *
- * TODO(deferred defect): that second bullet. Google Sheets, Numbers and every other source that
- * renders the selection to the clipboard without Microsoft Office markup get their IMAGE attached
- * and their text silently dropped — the same outcome "an image always wins" produced, reached by a
- * different route. It is kept rather than fixed because the missing piece is not code, it is a
- * decision: telling an image that IS the selection from an image that merely accompanies it is
- * beyond what any clipboard flag reports, so every candidate rule is a heuristic over untrusted
- * `text/html` — sniff for table markup, always prefer text when both flavours exist — and each one
- * changes which half of an ambiguous paste wins for sources this repository does not control. When
- * that is decided, the change lands in PromptArea's html branch
- * (`app/src/components/channels/composer/composer.tsx`), not here; this function already pins the
- * half that IS decided, that clipboard text always wins, and its tests hold that line.
+ * The fix belongs in the composer's `stagePastedImage` (`app/src/components/channels/composer/
+ * composer.tsx`), not in this function: deciding whether an image IS the selection or merely
+ * accompanies it needs the clipboard's `text/plain` and `text/html`, which this `kinds`-only
+ * predicate never receives. The contract the composer is expected to keep: a paste whose image
+ * comes with spreadsheet text (table markup in `text/html`, or a plain-text grid) inserts the text
+ * and does not stage the image; a screenshot with no text stays an attachment; and this function
+ * still pins the half decided here — clipboard text always wins, and a file with no text is
+ * claimed.
  *
  * The other trade-off, stated because it is also real: copying an image from a web page can put the
  * image's URL in `text/plain`, and that pastes the URL rather than attaching the image. Drag or the

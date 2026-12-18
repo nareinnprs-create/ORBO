@@ -1,10 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { AbstractAgent } from "@ag-ui/client";
-import {
-  CopilotKitIntelligence,
-  IntelligenceAgentRunner,
-} from "@copilotkit/runtime/v2";
+import { IntelligenceAgentRunner } from "@copilotkit/runtime/v2";
 import { serve } from "bun";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
@@ -21,6 +18,7 @@ import {
   headlessTurnRefusal,
   installEnterpriseControls,
 } from "./admin/controls";
+import { createGovernanceStore } from "./admin/governance-store";
 import {
   CoworkerUnavailableError,
   createActorAgentResolver,
@@ -148,6 +146,7 @@ import {
   runtimeModelForEnvironment,
   type ToolSelection,
 } from "./copilot";
+import { OrboIntelligence } from "./copilot-layer/thread-store";
 import {
   createCredentialAdminService,
   createCredentialStore,
@@ -191,6 +190,9 @@ import { createMemoryStore } from "./memory/store";
 import { memoryTools } from "./memory/tools";
 import { runDueWatchChecks } from "./monitors/store";
 import { createNotificationStore } from "./notifications/routes";
+import { createPdfStore } from "./pages/pdf-store";
+import { createReviewAccess } from "./pages/review-routes";
+import { createPageStore } from "./pages/store";
 import { createSignInNotifier, createSignInResumer } from "./passwords/resume";
 import { createSignInService } from "./passwords/service";
 import { createPasswordStore } from "./passwords/store";
@@ -269,6 +271,7 @@ import {
   loadTenantPackage,
   synchronizeTenantPackage,
 } from "./tenant-package";
+import { createTurnFeedbackStore } from "./turns/feedback-routes";
 import { markUntrusted } from "./untrusted-content";
 import { createUserInstructionsStore } from "./user-instructions";
 import { createUserPreferencesStore } from "./user-preferences";
@@ -281,6 +284,7 @@ import {
   startWorkOfferedListener,
   type WorkOfferedListener,
 } from "./work/queue";
+import { createTaskLedger } from "./work/tasks";
 
 /**
  * Who is asking, for an ORBO request.
@@ -1721,7 +1725,7 @@ const buildAgentFor = async ({
  * already-running check that keeps two turns off one thread. See `routines/run-turn.ts`.
  */
 const routineIntelligence = observeIntelligenceAuthentication(
-  new CopilotKitIntelligence({
+  new OrboIntelligence({
     apiUrl: config.runtime.intelligence.apiUrl,
     wsUrl: config.runtime.intelligence.gatewayWsUrl,
     apiKey: config.runtime.intelligence.apiKey,
@@ -3193,7 +3197,60 @@ const app = createApp(
     },
     // What happened, newest first: watch firings and task fan-out, read-only.
     notifications: createNotificationStore(database),
+    // The two thumbs under a finished answer (D3).
+    turnFeedback: createTurnFeedbackStore(database),
+    // Finance: CSV import rides the task ledger; the savings goal is a goals row.
+    finance: {
+      ledger: createTaskLedger(database),
+      goals: responsibilityStore,
+      listGoals: (ownerUserId) => responsibilityStore.list(ownerUserId),
+    },
+    /*
+     * Research as Work (WS-04): the ledger and queue are the same unified pair every other task
+     * kind rides; the transport is the governed plugin store, so grants, action policy, approvals
+     * and the audit trail apply to every Parallel call unchanged.
+     */
+    research: {
+      ledger: createTaskLedger(database),
+      queue: createWorkQueue(database),
+      canUseBot: async (actor, botId) =>
+        agentProfileStore
+          ? (await agentProfileStore.get(actor, botId)) !== null
+          : true,
+      transport: {
+        callTool: (input) =>
+          pluginStore.callTool(
+            input as Parameters<typeof pluginStore.callTool>[0],
+          ),
+        listForAgent: (botId) => pluginStore.listForAgent(botId),
+        listServers: async () =>
+          (await pluginStore.listServers()).map((server) => ({
+            id: server.id,
+            title: server.title,
+            url: server.url,
+          })),
+      },
+      ...(process.env.ORBO_BROWSER_URL && process.env.BROWSER_SECRET
+        ? {
+            live: {
+              browserUrl: process.env.ORBO_BROWSER_URL,
+              browserSecret: process.env.BROWSER_SECRET,
+            },
+          }
+        : {}),
+    },
+    // Spaces/Pages/PDFs: one document model for the library and the PDF pipeline.
+    pages: {
+      pages: {
+        ...createPageStore(database),
+        canAccessSpaceForThread: createReviewAccess(database),
+      },
+      pdf: createPdfStore(database),
+    },
   },
+  // Wave 4 governance: roster, policy acceptance, DSR records, usage metering and model prices.
+  undefined,
+  createGovernanceStore(database),
 );
 
 /**

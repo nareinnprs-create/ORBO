@@ -527,6 +527,14 @@ export const auditEventTypes = [
   "routine.enabled_changed",
   /* A run refused because its model is not on the team model allowlist. */
   "model.refused",
+  /* Wave 4 governance: roster, policy acceptance, DSR and usage price changes. */
+  "roster.updated",
+  "roster.removed",
+  "policy.published",
+  "policy.accepted",
+  "person.dsr_exported",
+  "person.dsr_erased",
+  "usage.price_changed",
   /*
    * A `/`-invoked skill, run or refused (server/src/plugins/store.ts, `invokeSkill`).
    *
@@ -554,6 +562,16 @@ export const auditEventTypes = [
    */
   "send.succeeded",
   "send.refused",
+  /* Spaces, Pages and PDFs (08 §7). Never page content or PDF form values. */
+  "space.created",
+  "space.updated",
+  "space.deleted",
+  "page.created",
+  "page.updated",
+  "page.deleted",
+  "page.review_saved",
+  "document.uploaded",
+  "document.filled",
 ] as const;
 
 export type AuditEventType = (typeof auditEventTypes)[number];

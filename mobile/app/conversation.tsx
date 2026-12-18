@@ -1,16 +1,19 @@
 import * as Crypto from "expo-crypto";
-import { Redirect, useLocalSearchParams } from "expo-router";
+import { Redirect, router, useLocalSearchParams } from "expo-router";
 import { useCallback, useEffect, useState } from "react";
 import {
+  Alert,
   Button,
   RefreshControl,
   ScrollView,
+  Switch,
   Text,
   TextInput,
   View,
 } from "react-native";
 import { api, type Conversation, type TranscriptMessage } from "../src/api";
 import { authClient } from "../src/auth";
+import { card, useAction } from "../src/ui";
 import { useLoad } from "../src/use-load";
 export default function ConversationScreen() {
   const {
@@ -22,6 +25,9 @@ export default function ConversationScreen() {
     agentId?: string;
     draft?: string;
   }>();
+  const action = useAction();
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [pinned, setPinned] = useState<boolean | undefined>(undefined);
   const { data: session, isPending } = authClient.useSession();
   const [agentId, setAgentId] = useState("");
   // A Bot profile's "Add routine" arrives with its sentence started for the person to finish.
@@ -81,23 +87,132 @@ export default function ConversationScreen() {
       setSending(false);
     }
   }
+  async function setChannelPinned(next: boolean) {
+    await action.run("pin", async () => {
+      await api(`/api/channels/${encodeURIComponent(channelId)}/pin`, {
+        method: "PUT",
+        body: { pinned: next },
+      });
+      setPinned(next);
+    });
+  }
+  async function removeChannel() {
+    await action.run("delete", async () => {
+      await api(`/api/channels/${encodeURIComponent(channelId)}`, {
+        method: "DELETE",
+      });
+      router.replace("/");
+    });
+  }
+  const isGroup = (conversation?.agentIds.length ?? 0) > 1;
+
   return (
     <View style={{ flex: 1, padding: 16, gap: 12 }}>
-      <Text style={{ fontSize: 22, fontWeight: "600" }}>
-        {conversation?.name ?? "Conversation"}
-      </Text>
-      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-        {conversation?.agentIds.map((id) => (
-          <Button
-            key={id}
-            title={id === agentId ? `${id} ✓` : id}
-            onPress={() => setAgentId(id)}
-          />
-        ))}
+      <View
+        style={{
+          flexDirection: "row",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 8,
+        }}
+      >
+        <Text style={{ fontSize: 22, fontWeight: "600", flex: 1 }}>
+          {conversation?.name ?? "Conversation"}
+        </Text>
+        <Button
+          title={settingsOpen ? "Close" : "Settings"}
+          onPress={() => setSettingsOpen((open) => !open)}
+        />
       </View>
-      {(error || channels.error || history.error) && (
+      {settingsOpen && conversation && (
+        <View style={card}>
+          <View
+            style={{
+              flexDirection: "row",
+              justifyContent: "space-between",
+              alignItems: "center",
+            }}
+          >
+            <Text style={{ flex: 1 }}>Pin this conversation</Text>
+            <Switch
+              accessibilityLabel="Pin this conversation"
+              value={pinned ?? conversation.pinned ?? false}
+              disabled={Boolean(action.busy)}
+              onValueChange={(next) => {
+                void setChannelPinned(next);
+              }}
+            />
+          </View>
+          {isGroup ? (
+            <Button
+              title="Open group and people"
+              onPress={() =>
+                router.push({
+                  pathname: "/group",
+                  params: { channelId },
+                })
+              }
+            />
+          ) : null}
+          {conversation.agentIds[0] ? (
+            <Button
+              title="Open this Bot"
+              onPress={() =>
+                router.push({
+                  pathname: "/bot",
+                  params: { botId: conversation.agentIds[0] },
+                })
+              }
+            />
+          ) : null}
+          <Button
+            title="Delete conversation"
+            color="#b42318"
+            disabled={Boolean(action.busy)}
+            onPress={() =>
+              Alert.alert(
+                "Delete this conversation?",
+                "It is hidden from your list; its history is kept.",
+                [
+                  { text: "Cancel", style: "cancel" },
+                  {
+                    text: "Delete",
+                    style: "destructive",
+                    onPress: () => {
+                      void removeChannel();
+                    },
+                  },
+                ],
+              )
+            }
+          />
+        </View>
+      )}
+      {conversation?.agentIds.length === 1 && !settingsOpen ? (
+        <Button
+          title="Open this Bot"
+          onPress={() =>
+            router.push({
+              pathname: "/bot",
+              params: { botId: conversation.agentIds[0] },
+            })
+          }
+        />
+      ) : null}
+      {(conversation?.agentIds.length ?? 0) > 1 ? (
+        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+          {conversation?.agentIds.map((id) => (
+            <Button
+              key={id}
+              title={id === agentId ? `${id} ✓` : id}
+              onPress={() => setAgentId(id)}
+            />
+          ))}
+        </View>
+      ) : null}
+      {(error || action.error || channels.error || history.error) && (
         <Text accessibilityRole="alert" style={{ color: "#b42318" }}>
-          {error || channels.error || history.error}
+          {error || action.error || channels.error || history.error}
         </Text>
       )}
       <ScrollView

@@ -57,7 +57,7 @@ import type {
 import { EventType } from "@ag-ui/client";
 import { NOT_SHOWN } from "../../../shared/component-markers";
 import { frameFiring } from "../../../shared/routine-firing";
-import { headlessTurnRefusal } from "../admin/controls";
+import { enterpriseControls, headlessTurnRefusal } from "../admin/controls";
 import { sanitizeSeededHistory } from "../agents/history-sanitize";
 import { guardBotTurn } from "../agents/lifecycle";
 import { ORBO_WAITING_METADATA } from "../approvals/native-context";
@@ -348,6 +348,9 @@ export function createTurnRunner(options: {
       error.name = "CapabilityRefusedError";
       throw error;
     }
+    // What the deployment's built-in model is called in the metering table. Null when controls
+    // are absent or the Bot is remote (its model is named by its own stream, not by us).
+    const controlsModel = enterpriseControls()?.deps.builtInModel ?? "unknown";
     if (continuation && continuation.snapshot.threadId !== threadId)
       throw new Error(
         "The interrupted conversation does not match this thread.",
@@ -630,6 +633,48 @@ export function createTurnRunner(options: {
              * answered with nothing.
              */
             next: (event) => {
+              // Meter what the run's own events report: usage metadata rides the final events.
+              const usageEvent = event as unknown as {
+                usage?: Record<string, unknown>;
+                usageMetadata?: Record<string, unknown>;
+              };
+              const usage = usageEvent.usage ?? usageEvent.usageMetadata;
+              if (usage && typeof usage === "object") {
+                const count = (...names: string[]) => {
+                  for (const name of names) {
+                    const value = usage[name];
+                    if (typeof value === "number" && Number.isFinite(value)) {
+                      return Math.max(0, Math.trunc(value));
+                    }
+                  }
+                  return 0;
+                };
+                const inputTokens = count(
+                  "inputTokens",
+                  "promptTokens",
+                  "input_tokens",
+                  "prompt_tokens",
+                );
+                const outputTokens = count(
+                  "outputTokens",
+                  "completionTokens",
+                  "output_tokens",
+                  "completion_tokens",
+                );
+                if (inputTokens > 0 || outputTokens > 0) {
+                  void enterpriseControls()
+                    ?.store.recordUsage({
+                      userId: ownerUserId,
+                      agentId,
+                      threadId,
+                      runId,
+                      model: controlsModel,
+                      inputTokens,
+                      outputTokens,
+                    })
+                    .catch(() => undefined);
+                }
+              }
               if (
                 event.type === EventType.CUSTOM &&
                 event.name === "orbo.headless.waiting"

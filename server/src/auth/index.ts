@@ -7,6 +7,8 @@ import { betterAuth } from "better-auth";
 import { APIError } from "better-auth/api";
 import { genericOAuth, okta } from "better-auth/plugins";
 import { eq, sql } from "drizzle-orm";
+import { createGovernanceStore } from "../admin/governance-store";
+import { decideJoin, parseAllowedEmails } from "../admin/join";
 import { createEnterpriseStore } from "../admin/settings-store";
 import type { AuditEventInput, AuditStore } from "../audit";
 import { recordAuditEvent } from "../audit";
@@ -230,6 +232,33 @@ export function createAuth(
   };
   const scimPluginOptions = scimOptions(scimDeps);
   const enterpriseStore = createEnterpriseStore(database);
+  const governance = createGovernanceStore(database);
+
+  /**
+   * Join controls (D4): the domain list plus the enterprise join policy (open / roster approval /
+   * allowlist). Reads the policy fresh on every sign-in so an administrator's change applies
+   * immediately; a policy that cannot be read refuses rather than opens.
+   */
+  const checkJoin = async (email: string | null | undefined) => {
+    const allowedEmails = parseAllowedEmails(process.env.SIGNIN_ALLOWED_EMAILS);
+    let policy = "approval";
+    try {
+      policy = (await enterpriseStore.settings()).joinPolicy;
+    } catch {
+      policy = "approval";
+    }
+    // The domain list is checked separately in the hooks; this is the join policy alone.
+    return decideJoin(
+      email,
+      policy,
+      {
+        allowedEmails,
+        allowedDomains: [],
+        roster: async (address) => Boolean(await governance.rosterFor(address)),
+      },
+      () => true,
+    );
+  };
 
   /*
    * The native app signs in through its custom scheme, and the Expo plugin appends the session cookie
@@ -433,11 +462,22 @@ export function createAuth(
            * with a fresh id, no role and no memory of having been removed, which is why the deny
            * list is keyed on the address rather than the id.
            */
-          before: async (user) => {
+          before: async (user, context) => {
             /*
-             * Asked before the deny list because it needs no query, and before the account exists
-             * because an address this deployment does not admit must not leave a user row behind.
+             * Join controls first (D4), then the deny list. SCIM provisioning is the directory's
+             * decision and is written to the roster by its own hook, so it skips the roster gate
+             * here (its user is still checked against the domain list).
              */
+            const scimPath = context?.path?.startsWith("/scim") === true;
+            const join = scimPath ? null : await checkJoin(user.email);
+            if (join && !join.allowed) {
+              await record(auditStore, {
+                eventType: "session.refused",
+                targetType: "person",
+                payload: { email: user.email, reason: join.reason },
+              });
+              throw new APIError("FORBIDDEN", { message: join.message });
+            }
             if (
               !emailDomainAllowed(user.email, authConfig.allowedEmailDomains)
             ) {
@@ -484,7 +524,22 @@ export function createAuth(
             );
             if (context?.path?.startsWith("/scim")) {
               await recordProvisioned(scimDeps, user);
+              // A directory-provisioned person is on the roster by definition; otherwise the
+              // roster gate would refuse their first sign-in moments after SCIM created them.
+              await governance
+                .upsertRoster(
+                  [{ email: user.email, name: user.name ?? null }],
+                  "scim:directory",
+                )
+                .catch(() => undefined);
+              return;
             }
+            // Every session through a provider is a verified sign-in; this is the first one for
+            // a new roster address, so it is the acceptance. Roster-only rows (not yet signed in)
+            // carry the flag; an existing roster row without it is someone else's decision.
+            await governance
+              .markRosterAccepted(user.email, user.id)
+              .catch(() => undefined);
           },
         },
       },
@@ -496,7 +551,10 @@ export function createAuth(
            */
           before: async (session) => {
             const [user] = await database
-              .select({ email: users.email })
+              .select({
+                email: users.email,
+                emailVerified: users.emailVerified,
+              })
               .from(users)
               .where(eq(users.id, session.userId))
               .limit(1);
@@ -522,6 +580,19 @@ export function createAuth(
               throw new APIError("FORBIDDEN", {
                 message: DOMAIN_REFUSAL_MESSAGE,
               });
+            }
+            if (user?.emailVerified) {
+              const join = await checkJoin(user.email);
+              if (!join.allowed) {
+                await record(auditStore, {
+                  eventType: "session.refused",
+                  targetType: "person",
+                  targetId: session.userId,
+                  actorUserId: session.userId,
+                  payload: { email: user.email, reason: join.reason },
+                });
+                throw new APIError("FORBIDDEN", { message: join.message });
+              }
             }
             if (user && (await isRevoked?.(user.email))) {
               await record(auditStore, {

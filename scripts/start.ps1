@@ -748,7 +748,7 @@ if ($DryRun) {
   }
   if ($licenseStatus -ne 'valid') {
     Write-OrboRed "  licence is '$licenseStatus', not 'valid'."
-    Write-OrboRed '  Check INTELLIGENCE_API_KEY: npx copilotkit@latest login && npx copilotkit@latest project select'
+    Write-OrboRed '  Check ORBO_INTELLIGENCE_API_KEY: npx copilotkit@latest login && npx copilotkit@latest project select'
     Write-OrboRed '  See README.md for Intelligence setup.'
     exit 1
   }

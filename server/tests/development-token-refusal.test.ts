@@ -26,10 +26,10 @@ function deployed(overrides: Record<string, string | undefined>) {
     BETTER_AUTH_SECRET: "a-long-enough-local-development-auth-secret",
     BETTER_AUTH_URL: "http://localhost:3001",
     INITIAL_ADMIN_EMAILS: "admin@orbo.test",
-    INTELLIGENCE_API_URL: "http://localhost:7100",
-    INTELLIGENCE_GATEWAY_WS_URL: "ws://localhost:7103",
-    INTELLIGENCE_API_KEY: "tenant-api-key",
-    COPILOTKIT_LICENSE_TOKEN: "license-token",
+    ORBO_INTELLIGENCE_API_URL: "http://localhost:7100",
+    ORBO_INTELLIGENCE_GATEWAY_WS_URL: "ws://localhost:7103",
+    ORBO_INTELLIGENCE_API_KEY: "tenant-api-key",
+    ORBO_INTELLIGENCE_LICENSE_TOKEN: "license-token",
     // A URL the public internet reaches: the "somebody else could arrive here" half of the gate,
     // without which every refusal below would have to wait for NODE_ENV.
     ORBO_PUBLIC_URL: "https://orbo.example.com",
@@ -106,10 +106,10 @@ describe("the development tokens are only a warning on a loopback laptop", () =>
   const laptop = {
     DATABASE_URL: "postgres://orbo:orbo@localhost:5432/orbo",
     KEY_ENCRYPTION_KEY: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
-    INTELLIGENCE_API_URL: "http://localhost:7100",
-    INTELLIGENCE_GATEWAY_WS_URL: "ws://localhost:7103",
-    INTELLIGENCE_API_KEY: "tenant-api-key",
-    COPILOTKIT_LICENSE_TOKEN: "license-token",
+    ORBO_INTELLIGENCE_API_URL: "http://localhost:7100",
+    ORBO_INTELLIGENCE_GATEWAY_WS_URL: "ws://localhost:7103",
+    ORBO_INTELLIGENCE_API_KEY: "tenant-api-key",
+    ORBO_INTELLIGENCE_LICENSE_TOKEN: "license-token",
     ORBO_SINGLE_USER: "true",
   };
 
@@ -132,10 +132,10 @@ describe("the service secret length floor", () => {
   const laptop = {
     DATABASE_URL: "postgres://orbo:orbo@localhost:5432/orbo",
     KEY_ENCRYPTION_KEY: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
-    INTELLIGENCE_API_URL: "http://localhost:7100",
-    INTELLIGENCE_GATEWAY_WS_URL: "ws://localhost:7103",
-    INTELLIGENCE_API_KEY: "tenant-api-key",
-    COPILOTKIT_LICENSE_TOKEN: "license-token",
+    ORBO_INTELLIGENCE_API_URL: "http://localhost:7100",
+    ORBO_INTELLIGENCE_GATEWAY_WS_URL: "ws://localhost:7103",
+    ORBO_INTELLIGENCE_API_KEY: "tenant-api-key",
+    ORBO_INTELLIGENCE_LICENSE_TOKEN: "license-token",
     ORBO_SINGLE_USER: "true",
   };
 
@@ -180,10 +180,10 @@ describe("the rate limit settings", () => {
   const base = {
     DATABASE_URL: "postgres://orbo:orbo@localhost:5432/orbo",
     KEY_ENCRYPTION_KEY: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
-    INTELLIGENCE_API_URL: "http://localhost:7100",
-    INTELLIGENCE_GATEWAY_WS_URL: "ws://localhost:7103",
-    INTELLIGENCE_API_KEY: "tenant-api-key",
-    COPILOTKIT_LICENSE_TOKEN: "license-token",
+    ORBO_INTELLIGENCE_API_URL: "http://localhost:7100",
+    ORBO_INTELLIGENCE_GATEWAY_WS_URL: "ws://localhost:7103",
+    ORBO_INTELLIGENCE_API_KEY: "tenant-api-key",
+    ORBO_INTELLIGENCE_LICENSE_TOKEN: "license-token",
     ORBO_SINGLE_USER: "true",
   };
 

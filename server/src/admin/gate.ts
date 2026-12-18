@@ -127,6 +127,35 @@ function matches(rule: Rule, method: string, path: string) {
 /** The serving model a run's stream names, if it names one: `"model":"..."` in any event. */
 const MODEL_IN_STREAM = /"model"\s*:\s*"([^"]{1,200})"/;
 
+/**
+ * Token counts a run's stream names, when it names them. `usage`/`tokenUsage`/`usageMetadata`
+ * objects in the runtime's own events; every field optional, so a provider that names one number
+ * still meters that number.
+ */
+const USAGE_IN_STREAM =
+  /"(?:usage|tokenUsage|usageMetadata)"\s*:\s*\{[^{}]{0,200}?"(?:promptTokens|inputTokens|prompt_tokens|input_tokens)"\s*:\s*(\d+)[^{}]{0,200}?"(?:completionTokens|outputTokens|completion_tokens|output_tokens)"\s*:\s*(\d+)/;
+const USAGE_OUT_ONLY =
+  /"(?:usage|tokenUsage|usageMetadata)"\s*:\s*\{[^{}]{0,200}?"(?:completionTokens|outputTokens|completion_tokens|output_tokens)"\s*:\s*(\d+)/;
+const USAGE_IN_ONLY =
+  /"(?:usage|tokenUsage|usageMetadata)"\s*:\s*\{[^{}]{0,200}?"(?:promptTokens|inputTokens|prompt_tokens|input_tokens)"\s*:\s*(\d+)/;
+
+/** Read token counts from a run's stream tail, or zeroes when the stream names none. */
+export function usageFromStream(text: string): {
+  inputTokens: number;
+  outputTokens: number;
+} {
+  const both = USAGE_IN_STREAM.exec(text);
+  if (both) {
+    return { inputTokens: Number(both[1]), outputTokens: Number(both[2]) };
+  }
+  const out = USAGE_OUT_ONLY.exec(text);
+  const input = USAGE_IN_ONLY.exec(text);
+  return {
+    inputTokens: input ? Number(input[1]) : 0,
+    outputTokens: out ? Number(out[1]) : 0,
+  };
+}
+
 export function createEnterpriseGate(
   requireUser: MiddlewareHandler<{ Variables: AppVariables }>,
 ): MiddlewareHandler<{ Variables: AppVariables }> {
@@ -244,6 +273,7 @@ async function governRun(
     model: string,
     source: "configured" | "observed" | "unknown",
     allowed: boolean,
+    tokens?: { inputTokens: number; outputTokens: number },
   ) =>
     controls.store
       .recordModelUsage({
@@ -254,6 +284,23 @@ async function governRun(
         model,
         source,
         allowed,
+      })
+      .then(async () => {
+        // Metered only when the stream actually reported tokens, so an unknown run adds no
+        // zero row and every metered row has evidence behind it.
+        if (tokens && (tokens.inputTokens > 0 || tokens.outputTokens > 0)) {
+          await controls.store
+            .recordUsage({
+              userId: actor.id,
+              agentId,
+              threadId,
+              runId,
+              model,
+              inputTokens: tokens.inputTokens,
+              outputTokens: tokens.outputTokens,
+            })
+            .catch(() => undefined);
+        }
       })
       .catch((error) =>
         console.error(
@@ -289,22 +336,24 @@ async function governRun(
     return undefined;
   }
 
-  // A remote Bot: read the model its stream names, without holding the stream back.
+  // A remote Bot: read the model and token counts its stream names, without holding it back.
   const decoder = new TextDecoder();
   let seen = "";
   let found: string | undefined;
+  let tokens: { inputTokens: number; outputTokens: number } | undefined;
   const tap = new TransformStream<Uint8Array, Uint8Array>({
     transform(chunk, controller) {
-      if (!found) {
-        seen = (seen + decoder.decode(chunk, { stream: true })).slice(-8_192);
-        found = MODEL_IN_STREAM.exec(seen)?.[1];
-      }
+      // Always keep the tail: the model can arrive early and the token counts at the very end.
+      seen = (seen + decoder.decode(chunk, { stream: true })).slice(-16_384);
+      if (!found) found = MODEL_IN_STREAM.exec(seen)?.[1];
+      const usage = usageFromStream(seen);
+      if (usage.inputTokens > 0 || usage.outputTokens > 0) tokens = usage;
       controller.enqueue(chunk);
     },
     flush() {
       const model = found ?? `remote:${agentId}`;
       const allowed = found ? isAllowed(found) : !allowlist?.enabled;
-      void record(model, found ? "observed" : "unknown", allowed);
+      void record(model, found ? "observed" : "unknown", allowed, tokens);
       if (!allowed) {
         void recordAuditEvent(controls.deps.auditStore, {
           eventType: "model.refused",

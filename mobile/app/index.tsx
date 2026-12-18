@@ -8,8 +8,9 @@ import {
   TextInput,
   View,
 } from "react-native";
-import { api, type Conversation } from "../src/api";
+import { api, type Conversation, type CurrentUser } from "../src/api";
 import { authClient, serverUrl, signIn, signInEnterprise } from "../src/auth";
+import { needsOnboarding } from "../src/bot-tabs";
 import { registerPush, unregisterPush } from "../src/notifications";
 import { useLoad } from "../src/use-load";
 export default function Home() {
@@ -26,6 +27,16 @@ export default function Home() {
     setOlderCursor(undefined);
     setPushRegistered(false);
   }, [session?.user.id]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reload for whoever is signed in now, not the previous person
+  const loadMe = useCallback(
+    () => api<{ user: CurrentUser }>("/api/me"),
+    [session?.user.id],
+  );
+  const me = useLoad(loadMe, Boolean(session));
+  useEffect(() => {
+    if (session && needsOnboarding(me.data?.user.onboarding))
+      router.replace("/onboarding");
+  }, [session, me.data?.user.onboarding]);
   const loadOptions = useCallback(
     () =>
       api<{
@@ -135,15 +146,24 @@ export default function Home() {
         </View>
       ) : (
         <>
-          <Link href="/approvals" style={{ fontSize: 18, color: "#2563eb" }}>
-            Questions and approvals
-          </Link>
-          <Link href="/bots" style={{ fontSize: 18, color: "#2563eb" }}>
-            Bots, routines and computers
-          </Link>
-          <Link href="/memory" style={{ fontSize: 18, color: "#2563eb" }}>
-            Memory
-          </Link>
+          {[
+            { href: "/new", label: "New conversation or group" },
+            { href: "/approvals", label: "Questions and approvals" },
+            { href: "/bots", label: "Bots, routines and computers" },
+            { href: "/team-bots", label: "Team Bots" },
+            { href: "/skills", label: "Skills" },
+            { href: "/routines", label: "Routines" },
+            { href: "/manager", label: "Dashboard" },
+            { href: "/settings", label: "Settings" },
+          ].map((item) => (
+            <Link
+              key={item.href}
+              href={item.href as "/new"}
+              style={{ fontSize: 18, color: "#2563eb" }}
+            >
+              {item.label}
+            </Link>
+          ))}
           <Button
             disabled={busy}
             title={
@@ -189,9 +209,7 @@ export default function Home() {
             />
           )}
           {allConversations.length === 0 && (
-            <Text>
-              No conversations yet. Create one in ORBO on your computer.
-            </Text>
+            <Text>No conversations yet. Start one with a Bot or a group.</Text>
           )}
           <Button
             disabled={busy}

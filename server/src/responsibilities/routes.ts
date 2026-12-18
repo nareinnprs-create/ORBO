@@ -313,6 +313,24 @@ export function createResponsibilityRoutes(
       ),
     });
   });
+  routes.put("/:id/milestones/:milestoneId", async (context) => {
+    const input = await body(context.req.raw);
+    if (
+      !input ||
+      typeof input !== "object" ||
+      !("done" in input) ||
+      typeof input.done !== "boolean"
+    )
+      throw new ResponsibilityRefusedError("done must be true or false.");
+    return context.json({
+      responsibility: await store.setMilestone(
+        context.var.actor.id,
+        context.req.param("id"),
+        context.req.param("milestoneId"),
+        input.done,
+      ),
+    });
+  });
   // Continuations deliberately have no generic public endpoint: approval/person routes first
   // validate the stored question/action, then call resumeWaiting with the verified tool result.
   return routes;

@@ -13,7 +13,6 @@ import {
   PageSection,
 } from "@/components/layout/page-shell";
 import { Button } from "@/components/ui/button";
-import { ErrorState } from "@/components/ui/states";
 import {
   Item,
   ItemActions,
@@ -23,6 +22,7 @@ import {
   ItemTitle,
 } from "@/components/ui/item";
 import { Separator } from "@/components/ui/separator";
+import { ErrorState } from "@/components/ui/states";
 import { type AgentProfile, agentListQueryOptions } from "@/lib/agents/queries";
 import { groupRoster } from "@/lib/agents/roster";
 import {

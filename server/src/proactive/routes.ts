@@ -59,6 +59,11 @@ export function createProactiveRoutes(
       await engine.runNow(context.var.actor.id, context.req.param("id")),
     ),
   );
+  routes.post("/settings/:id/stop", async (context) =>
+    context.json(
+      await engine.stop(context.var.actor.id, context.req.param("id")),
+    ),
+  );
   routes.delete("/settings/:id", async (context) => {
     await store.remove(context.var.actor.id, context.req.param("id"));
     return context.body(null, 204);

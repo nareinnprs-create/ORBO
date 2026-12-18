@@ -53,7 +53,7 @@ describe("connector tokens never reach a Bot's computer", () => {
       COMPOSIO_API_KEY: placeholder,
       GOOGLE_OAUTH_CLIENT_SECRET: placeholder,
       DATABASE_URL: `postgres://orbo:${placeholder}@127.0.0.1/orbo`,
-      INTELLIGENCE_API_KEY: placeholder,
+      ORBO_INTELLIGENCE_API_KEY: placeholder,
       SLACK_BOT_TOKEN: placeholder,
       EGRESS_PROXY_BOT_1: "http://127.0.0.1:3128",
     });

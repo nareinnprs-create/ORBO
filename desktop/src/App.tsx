@@ -73,8 +73,9 @@ function installationKeyFor(root: string, harness: HarnessChoice | null) {
   ]);
 }
 
-const MANAGED_INTELLIGENCE_API_URL = "https://api.intelligence.copilotkit.ai";
-const MANAGED_INTELLIGENCE_GATEWAY_WS_URL =
+const MANAGED_ORBO_INTELLIGENCE_API_URL =
+  "https://api.intelligence.copilotkit.ai";
+const MANAGED_ORBO_INTELLIGENCE_GATEWAY_WS_URL =
   "wss://realtime.intelligence.copilotkit.ai";
 
 /**
@@ -249,8 +250,8 @@ export function App() {
   }
 
   const [step, setStep] = useState<SetupStep>("welcome");
-  const [apiUrl, setApiUrl] = useState(MANAGED_INTELLIGENCE_API_URL);
-  const [wsUrl, setWsUrl] = useState(MANAGED_INTELLIGENCE_GATEWAY_WS_URL);
+  const [apiUrl, setApiUrl] = useState(MANAGED_ORBO_INTELLIGENCE_API_URL);
+  const [wsUrl, setWsUrl] = useState(MANAGED_ORBO_INTELLIGENCE_GATEWAY_WS_URL);
   const [steps, setSteps] = useState<Progress[]>([]);
   const [busy, setBusy] = useState(false);
   const [resuming, setResuming] = useState(false);
@@ -344,8 +345,8 @@ export function App() {
     setOrganizationAuthorityUrl(null);
     setApiKey("");
     setReuseIntelligence(false);
-    setApiUrl(MANAGED_INTELLIGENCE_API_URL);
-    setWsUrl(MANAGED_INTELLIGENCE_GATEWAY_WS_URL);
+    setApiUrl(MANAGED_ORBO_INTELLIGENCE_API_URL);
+    setWsUrl(MANAGED_ORBO_INTELLIGENCE_GATEWAY_WS_URL);
     setAlreadyHeld({});
   }, [cancelSelfHostedSignIn]);
 
@@ -363,10 +364,12 @@ export function App() {
         );
         if (configuredRunRef.current !== run) return;
         const { values, saved } = configured;
-        if (values.INTELLIGENCE_API_KEY) setApiKey(values.INTELLIGENCE_API_KEY);
-        if (values.INTELLIGENCE_API_URL) setApiUrl(values.INTELLIGENCE_API_URL);
-        if (values.INTELLIGENCE_GATEWAY_WS_URL)
-          setWsUrl(values.INTELLIGENCE_GATEWAY_WS_URL);
+        if (values.ORBO_INTELLIGENCE_API_KEY)
+          setApiKey(values.ORBO_INTELLIGENCE_API_KEY);
+        if (values.ORBO_INTELLIGENCE_API_URL)
+          setApiUrl(values.ORBO_INTELLIGENCE_API_URL);
+        if (values.ORBO_INTELLIGENCE_GATEWAY_WS_URL)
+          setWsUrl(values.ORBO_INTELLIGENCE_GATEWAY_WS_URL);
         setAlreadyHeld({ ...values, saved });
         setOrganizationAuthorityUrl(values.ORBO_ORGANIZATION_AUTH_URL ?? null);
         return configured;
@@ -471,11 +474,11 @@ export function App() {
             root: found,
             apiKey: "",
             apiUrl:
-              configured.values.INTELLIGENCE_API_URL ||
-              MANAGED_INTELLIGENCE_API_URL,
+              configured.values.ORBO_INTELLIGENCE_API_URL ||
+              MANAGED_ORBO_INTELLIGENCE_API_URL,
             gatewayWsUrl:
-              configured.values.INTELLIGENCE_GATEWAY_WS_URL ||
-              MANAGED_INTELLIGENCE_GATEWAY_WS_URL,
+              configured.values.ORBO_INTELLIGENCE_GATEWAY_WS_URL ||
+              MANAGED_ORBO_INTELLIGENCE_GATEWAY_WS_URL,
             model: resumedModel,
             harness: resumedHarness,
             ...(configured.values.ORBO_ORGANIZATION_AUTH_URL

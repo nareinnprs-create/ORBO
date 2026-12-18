@@ -1,4 +1,3 @@
-import type { CopilotKitIntelligence } from "@copilotkit/runtime/v2";
 import { Hono, type MiddlewareHandler } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import type {
@@ -7,10 +6,11 @@ import type {
 } from "../../../shared/learning";
 import { type AuditStore, recordAuditEvent } from "../audit";
 import { type AppVariables, requireAdmin } from "../auth/guards";
+import type { OrboIntelligence } from "../copilot-layer/thread-store";
 import { type LearningSettingsStore, parseLearningSettings } from "./settings";
 
 type InspectorSnapshot = Awaited<
-  ReturnType<CopilotKitIntelligence["getInspectorLearning"]>
+  ReturnType<OrboIntelligence["getInspectorLearning"]>
 >;
 export type LearningAdminDependencies = {
   store: LearningSettingsStore;

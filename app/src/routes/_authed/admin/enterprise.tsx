@@ -52,6 +52,7 @@ import { Separator } from "@/components/ui/separator";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import {
+  checkModelGatewayMutationOptions,
   removeNetworkPolicyMutationOptions,
   setCapabilityMutationOptions,
   setEnterpriseSettingMutationOptions,
@@ -185,6 +186,15 @@ function EnterpriseSections({
       Object.keys(capability.groups).length,
     0,
   );
+  // One switch lives twice: here as "who may join", and in the Capabilities list below, which is
+  // the whole organization's answer for every capability. Read it from the same list so the two
+  // cannot disagree.
+  const teamBotsCapability = data.capabilities.find(
+    (capability) => capability.capability === "teamBots",
+  );
+  const teamBotsOn = teamBotsCapability
+    ? (teamBotsCapability.organization ?? teamBotsCapability.default)
+    : false;
   const organizationPolicy = data.network.find(
     (row) => row.scopeKind === "organization",
   );
@@ -235,6 +245,56 @@ function EnterpriseSections({
               <span className="text-muted-foreground text-sm">
                 {data.scim.configured ? "On" : "Off"}
               </span>
+            </ItemActions>
+          </Item>
+        </PageRows>
+      </PageSection>
+
+      <PageSection
+        description="There is no open sign-up: somebody gets in only through a configured provider, an identity provider or SCIM. The domain list below narrows who that admits."
+        title="Who may join"
+      >
+        <PageRows>
+          <Item size="sm">
+            <ItemMedia variant="icon">
+              <IconUsersGroup />
+            </ItemMedia>
+            <ItemContent>
+              <ItemTitle>Allowed email domains</ItemTitle>
+              <ItemDescription>
+                {data.join.allowedDomains.length > 0
+                  ? data.join.allowedDomains.join(", ")
+                  : "Any address your sign-in providers accept. Set SIGNIN_ALLOWED_EMAIL_DOMAINS to limit who joins."}
+              </ItemDescription>
+            </ItemContent>
+            <ItemActions>
+              <span className="text-muted-foreground text-sm">
+                {data.join.allowedDomains.length > 0
+                  ? `${data.join.allowedDomains.length} listed`
+                  : "Unrestricted"}
+              </span>
+            </ItemActions>
+          </Item>
+          <Separator />
+          <Item size="sm">
+            <ItemMedia variant="icon">
+              <IconUsersGroup />
+            </ItemMedia>
+            <ItemContent>
+              <ItemTitle>Teammates publish Bots to the team</ItemTitle>
+              <ItemDescription>
+                {teamBotsOn
+                  ? "On: a Bot's owner can publish it to the whole team or to named people and groups. Each chat with it stays private to the person having it."
+                  : "Off: Bots stay with their owner unless an administrator overrides it for a role or group."}
+              </ItemDescription>
+            </ItemContent>
+            <ItemActions>
+              <Switch
+                aria-label="Teammates publish Bots to the team"
+                checked={teamBotsOn}
+                disabled={saving}
+                onCheckedChange={(allowed) => onCapability("teamBots", allowed)}
+              />
             </ItemActions>
           </Item>
         </PageRows>
@@ -493,7 +553,27 @@ function EnterpriseSections({
               <IconChevronRight className="size-4 text-muted-foreground" />
             </ItemActions>
           </Item>
+          <Separator />
+          <Item size="sm">
+            <ItemMedia variant="icon">
+              <IconWorld />
+            </ItemMedia>
+            <ItemContent>
+              <ItemTitle>Internal model gateway</ItemTitle>
+              <ItemDescription className="line-clamp-none">
+                {data.modelGateway.configured
+                  ? `Built-in Bots send ${data.modelGateway.provider === "anthropic" ? "Anthropic" : "OpenAI"}-shaped requests to ${data.modelGateway.baseUrl}. Set in the deployment's environment (${data.modelGateway.provider === "anthropic" ? "ANTHROPIC_BASE_URL" : "OPENAI_BASE_URL"}).`
+                  : `Not configured: built-in Bots call the public ${data.modelGateway.provider === "anthropic" ? "Anthropic" : "OpenAI"} API directly. To route through an internal gateway, set ${data.modelGateway.provider === "anthropic" ? "ANTHROPIC_BASE_URL" : "OPENAI_BASE_URL"} in the deployment's environment and restart.`}
+              </ItemDescription>
+            </ItemContent>
+            <ItemActions>
+              <span className="text-muted-foreground text-sm">
+                {data.modelGateway.configured ? "Gateway" : "Direct"}
+              </span>
+            </ItemActions>
+          </Item>
         </PageRows>
+        <GatewayCheck configured={data.modelGateway.configured} />
         <ModelUsage />
       </PageSection>
 
@@ -605,6 +685,34 @@ function EnterpriseSections({
         open={daysOpen}
       />
     </>
+  );
+}
+
+function GatewayCheck({ configured }: { configured: boolean }) {
+  const check = useMutation(checkModelGatewayMutationOptions());
+  return (
+    <div className="mt-4 flex flex-wrap items-center gap-3">
+      <Button
+        disabled={!configured || check.isPending}
+        onClick={() => check.mutate()}
+        size="sm"
+        variant="outline"
+      >
+        {check.isPending ? "Checking…" : "Check gateway"}
+      </Button>
+      {check.data ? (
+        <span className="text-muted-foreground text-sm" role="status">
+          {check.data.reachable
+            ? `Gateway answered in ${check.data.latencyMs}ms${check.data.status !== null ? ` (HTTP ${check.data.status})` : ""}.`
+            : `No answer: ${check.data.error ?? "the gateway did not respond"}`}
+        </span>
+      ) : null}
+      {check.error ? (
+        <span className="text-destructive text-sm" role="alert">
+          {check.error.message}
+        </span>
+      ) : null}
+    </div>
   );
 }
 

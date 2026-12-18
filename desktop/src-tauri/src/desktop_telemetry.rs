@@ -42,35 +42,14 @@ fn explicitly_enabled() -> bool {
     }
 }
 
-/// The runtime still speaks the pre-rebrand env names: the third-party CopilotKit runtime reads
-/// `COPILOTKIT_TELEMETRY_*` literals directly (gate, sink URL, sample rate), and the identity
-/// crosses as `CPK_TELEMETRY_ID`. Remove all of these with the runtime, in wave 3.
-const RUNTIME_BRIDGE: [(&str, &str); 4] = [
-    ("ORBO_TELEMETRY_DISABLED", "COPILOTKIT_TELEMETRY_DISABLED"),
-    (
-        "ORBO_TELEMETRY_SAMPLE_RATE",
-        "COPILOTKIT_TELEMETRY_SAMPLE_RATE",
-    ),
-    ("ORBO_TELEMETRY_URL", "COPILOTKIT_TELEMETRY_URL"),
-    ("DO_NOT_TRACK", "DO_NOT_TRACK"),
-];
-
-/// Debug-only legacy operator inputs, the way the same names are honored for pre-rename setups
-/// elsewhere: a warning is printed, and everything goes back over the `ORBO_TELEMETRY_*` bridge.
-#[cfg(debug_assertions)]
-const LEGACY_RUNTIME_BRIDGE: [(&str, &str); 2] = [
-    (
-        "COPILOTKIT_TELEMETRY_DISABLED",
-        "COPILOTKIT_TELEMETRY_DISABLED",
-    ),
-    ("COPILOTKIT_TELEMETRY_URL", "COPILOTKIT_TELEMETRY_URL"),
-];
-
+/// Wave 3: the third-party runtime is gone, so the bridge that copied ORBO's telemetry knobs
+/// onto `COPILOTKIT_TELEMETRY_*` names and the runtime's `CPK_TELEMETRY_ID` identity is removed.
+/// The desktop now hands the server only `ORBO_*` metadata; telemetry stays default-off.
 pub fn initialize<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     let initialized = (|| {
         let context = context(&app.package_info().version.to_string())?;
         // The endpoint an operator names opts telemetry in on its own; without one or an
-        // explicit flag the emitter (and the runtime's own telemetry) stay asleep.
+        // explicit flag the emitter stays asleep.
         let endpoint = opt_in();
         let emitter = telemetry::Telemetry::open(
             app.path().app_local_data_dir().ok()?.join("telemetry"),
@@ -82,25 +61,7 @@ pub fn initialize<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
             },
         )
         .ok()?;
-        let mut runtime_env = emitter.runtime_env();
-        for (variable, bridged) in RUNTIME_BRIDGE {
-            if let Ok(value) = std::env::var(variable) {
-                runtime_env.insert(bridged.into(), value);
-            }
-        }
-        #[cfg(debug_assertions)]
-        for (variable, bridged) in LEGACY_RUNTIME_BRIDGE {
-            if let Ok(value) = std::env::var(variable) {
-                eprintln!(
-                    "[telemetry] {variable} is deprecated; set ORBO_TELEMETRY_URL or \
-                     ORBO_TELEMETRY_DISABLED instead"
-                );
-                runtime_env.insert(bridged.into(), value);
-            }
-        }
-        if emitter.install_id().is_none() {
-            runtime_env.insert("COPILOTKIT_TELEMETRY_DISABLED".into(), "1".into());
-        }
+        let runtime_env = emitter.runtime_env();
         app.manage(DesktopTelemetry {
             emitter,
             runtime_env: Mutex::new(runtime_env),

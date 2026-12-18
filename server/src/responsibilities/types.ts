@@ -28,6 +28,11 @@ export const subscriptionSchema = z.object({
   source: z.enum(responsibilitySources),
   eventType: text(128),
 });
+export const responsibilityMilestoneSchema = z.object({
+  id: text(128),
+  title: text(160),
+  done: z.boolean().default(false),
+});
 export const responsibilityInputSchema = z
   .object({
     agentId: text(128),
@@ -36,6 +41,7 @@ export const responsibilityInputSchema = z
     instruction: text(6000),
     successCriteria: text(3000),
     subscriptions: z.array(subscriptionSchema).max(20).default([]),
+    milestones: z.array(responsibilityMilestoneSchema).max(20).default([]),
   })
   .strict();
 export const responsibilityPatchSchema = responsibilityInputSchema
@@ -92,6 +98,9 @@ export type ResponsibilityInput = z.infer<typeof responsibilityInputSchema>;
 export type ResponsibilityPatch = z.infer<typeof responsibilityPatchSchema>;
 export type ResponsibilityEvent = z.infer<typeof responsibilityEventSchema>;
 export type ResponsibilitySubscription = z.infer<typeof subscriptionSchema>;
+export type ResponsibilityMilestone = z.infer<
+  typeof responsibilityMilestoneSchema
+>;
 export function parseResponsibilityInput(input: unknown): ResponsibilityInput {
   const result = responsibilityInputSchema.safeParse(input);
   if (!result.success)
@@ -190,6 +199,13 @@ export type ResponsibilityStore = {
     id: string,
     input: { summary: string; sourceRunId?: string; complete?: boolean },
     agentId?: string,
+  ): Promise<Responsibility>;
+  /** Check or uncheck one milestone; unknown ids are refused, and a completed goal is closed. */
+  setMilestone(
+    ownerUserId: string,
+    id: string,
+    milestoneId: string,
+    done: boolean,
   ): Promise<Responsibility>;
   listRuns(ownerUserId: string, id: string): Promise<ResponsibilityRun[]>;
   ingestEvent(input: unknown): Promise<ResponsibilityEventResult>;

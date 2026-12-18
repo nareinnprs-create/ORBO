@@ -77,7 +77,7 @@ impl SavedIntent {
 
     fn record(&mut self, secrets: &BTreeMap<String, String>, credential: &ModelCredential) {
         for (key, category) in [
-            ("INTELLIGENCE_API_KEY", Category::Intelligence),
+            ("ORBO_INTELLIGENCE_API_KEY", Category::Intelligence),
             ("OPENAI_API_KEY", Category::OpenAiApiKey),
             ("ANTHROPIC_API_KEY", Category::AnthropicApiKey),
             ("CLAUDE_CODE_OAUTH_TOKEN", Category::ClaudePlan),
@@ -247,12 +247,12 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         let secrets = BTreeMap::from([
             (
-                "INTELLIGENCE_API_KEY".into(),
+                "ORBO_INTELLIGENCE_API_KEY".into(),
                 "synthetic-intelligence".into(),
             ),
             ("OPENAI_API_KEY".into(), "synthetic-model".into()),
         ]);
-        let legacy = "INTELLIGENCE_API_KEY=synthetic-intelligence\nOPENAI_API_KEY=synthetic-model\nCUSTOM=kept\n".to_string();
+        let legacy = "ORBO_INTELLIGENCE_API_KEY=synthetic-intelligence\nOPENAI_API_KEY=synthetic-model\nCUSTOM=kept\n".to_string();
         std::fs::write(root.join(".env"), &legacy).unwrap();
         (root, secrets, legacy)
     }
@@ -489,7 +489,7 @@ mod tests {
             let root = temp_root("recorded-reuse");
             std::fs::create_dir_all(&root).unwrap();
             let mut secrets = BTreeMap::from([(
-                "INTELLIGENCE_API_KEY".into(),
+                "ORBO_INTELLIGENCE_API_KEY".into(),
                 "synthetic-intelligence".into(),
             )]);
             if !key.is_empty() {
@@ -550,7 +550,7 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         let mut secrets = BTreeMap::from([
             (
-                "INTELLIGENCE_API_KEY".into(),
+                "ORBO_INTELLIGENCE_API_KEY".into(),
                 "synthetic-intelligence".into(),
             ),
             ("OPENAI_API_KEY".into(), "synthetic-openai".into()),

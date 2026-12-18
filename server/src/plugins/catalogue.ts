@@ -259,6 +259,74 @@ export const CATALOGUE: readonly CatalogueEntry[] = Object.freeze([
       "https://developers.google.com/workspace/guides/configure-mcp-servers",
   },
   {
+    key: "gmail",
+    title: "Gmail",
+    vendor: "Google",
+    summary:
+      "Threads, drafts and sending in the Gmail mailbox of whoever is asking.",
+    /*
+     * The same reviewed decision Drive is: a person's own grant, the GA REST API rather than the
+     * preview-gated Workspace MCP server, and tool names this deployment's write list names.
+     * Threads are read; drafts and sending write, and every one of those tools is listed below so a
+     * boundary written about writes covers them even though Google also enforces the scopes.
+     */
+    host: "https://gmail.googleapis.com",
+    path: "/gmail/v1",
+    transport: "google-gmail-rest",
+    auth: {
+      kind: "user-oauth",
+      authorizationUrl: "https://accounts.google.com/o/oauth2/v2/auth",
+      tokenUrl: "https://oauth2.googleapis.com/token",
+      revokeUrl: "https://oauth2.googleapis.com/revoke",
+      // `gmail.send` also permits drafting and reading sent mail, so the three tools below are
+      // covered by two scopes rather than asking for `gmail.compose` as well.
+      scopes: Object.freeze([
+        "https://www.googleapis.com/auth/gmail.readonly",
+        "https://www.googleapis.com/auth/gmail.send",
+      ]),
+      authorizationParams: Object.freeze({
+        access_type: "offline",
+        prompt: "consent",
+      }),
+    },
+    writeTools: Object.freeze(["create_draft", "update_draft", "send_draft"]),
+    docsUrl: "https://developers.google.com/workspace/gmail/api/reference/rest",
+  },
+  {
+    key: "calendar",
+    title: "Google Calendar",
+    vendor: "Google",
+    summary:
+      "Calendars and events of whoever is asking, with event create, update and delete.",
+    /*
+     * Same shape as Gmail: the person's own grant against the GA Calendar API. `calendar.events`
+     * covers reading and writing events on every calendar the account can edit; the event CRUD
+     * tools are all named as writes below so the approval gate and the policy engine see them as
+     * writes before Google is ever asked.
+     */
+    host: "https://www.googleapis.com",
+    path: "/calendar/v3",
+    transport: "google-calendar-rest",
+    auth: {
+      kind: "user-oauth",
+      authorizationUrl: "https://accounts.google.com/o/oauth2/v2/auth",
+      tokenUrl: "https://oauth2.googleapis.com/token",
+      revokeUrl: "https://oauth2.googleapis.com/revoke",
+      // `calendar.events` also covers reading the calendar list, so the second read-only scope is
+      // not asked for.
+      scopes: Object.freeze([
+        "https://www.googleapis.com/auth/calendar.events",
+      ]),
+      authorizationParams: Object.freeze({
+        access_type: "offline",
+        prompt: "consent",
+      }),
+    },
+    writeTools: Object.freeze(["create_event", "update_event", "delete_event"]),
+    docsUrl:
+      "https://developers.google.com/workspace/calendar/api/v3/reference",
+  },
+  {
     key: "notion",
     title: "Notion",
     vendor: "Notion",

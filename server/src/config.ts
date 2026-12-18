@@ -1028,17 +1028,27 @@ function oktaAuth(
  * deployment sets one, which is what a self-hosted Intelligence with its own licence needs.
  */
 function runtimeCapabilities(environment: Environment): RuntimeCapabilities {
+  // Wave 3: the Intelligence contract is ORBO-named. A legacy INTELLIGENCE_* value still resolves
+  // when the ORBO key is unset, so an existing deployment keeps booting until its env is migrated.
+  const read = (name: string, legacy: string): string | undefined =>
+    optional(environment, name) ?? optional(environment, legacy);
   const settings = {
-    apiUrl: url(environment, "INTELLIGENCE_API_URL"),
-    gatewayWsUrl: url(environment, "INTELLIGENCE_GATEWAY_WS_URL"),
-    apiKey: optional(environment, "INTELLIGENCE_API_KEY"),
-    licenseToken: optional(environment, "COPILOTKIT_LICENSE_TOKEN"),
+    apiUrl: read("ORBO_INTELLIGENCE_API_URL", "INTELLIGENCE_API_URL"),
+    gatewayWsUrl: read(
+      "ORBO_INTELLIGENCE_GATEWAY_WS_URL",
+      "INTELLIGENCE_GATEWAY_WS_URL",
+    ),
+    apiKey: read("ORBO_INTELLIGENCE_API_KEY", "INTELLIGENCE_API_KEY"),
+    licenseToken: read(
+      "ORBO_INTELLIGENCE_LICENSE_TOKEN",
+      "COPILOTKIT_LICENSE_TOKEN",
+    ),
   };
 
   const missing = Object.entries({
-    INTELLIGENCE_API_URL: settings.apiUrl,
-    INTELLIGENCE_GATEWAY_WS_URL: settings.gatewayWsUrl,
-    INTELLIGENCE_API_KEY: settings.apiKey,
+    ORBO_INTELLIGENCE_API_URL: settings.apiUrl,
+    ORBO_INTELLIGENCE_GATEWAY_WS_URL: settings.gatewayWsUrl,
+    ORBO_INTELLIGENCE_API_KEY: settings.apiKey,
   })
     .filter(([, value]) => !value)
     .map(([name]) => name);
@@ -1788,15 +1798,16 @@ export function loadConfig(
 
 /** Optional container default; the enabled preference alone does not collect or deliver. */
 function learningDefault(environment: Environment): LearningTarget | undefined {
-  const containerId = optional(
-    environment,
-    "CPK_INTELLIGENCE_LEARNING_CONTAINER_ID",
-  );
+  const containerId =
+    optional(environment, "ORBO_LEARNING_CONTAINER_ID") ??
+    optional(environment, "CPK_INTELLIGENCE_LEARNING_CONTAINER_ID");
   if (!containerId) return undefined;
   if (!isLearningContainerId(containerId))
     throw new TypeError(
-      "CPK_INTELLIGENCE_LEARNING_CONTAINER_ID must use 1–64 lowercase letters, numbers, and single hyphens.",
+      "ORBO_LEARNING_CONTAINER_ID must use 1–64 lowercase letters, numbers, and single hyphens.",
     );
-  const revision = optional(environment, "CPK_INTELLIGENCE_SKILLS_REVISION");
+  const revision =
+    optional(environment, "ORBO_LEARNING_SKILLS_REVISION") ??
+    optional(environment, "CPK_INTELLIGENCE_SKILLS_REVISION");
   return { containerId, ...(revision ? { revision } : {}) };
 }

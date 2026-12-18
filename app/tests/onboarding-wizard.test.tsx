@@ -26,7 +26,57 @@ import { settleReactWork } from "./settle-react-work";
  * `afterEach`, matching `agent-roster-error.test.tsx` for the reason recorded there.
  */
 
-beforeAll(() => GlobalRegistrator.register());
+beforeAll(() => {
+  GlobalRegistrator.register();
+  /*
+   * The wizard's step panes animate through `motion` (spring x/opacity, height tween). happy-dom's
+   * Web Animations shim rejects the cancelled animation with an uncaught `AbortError` the moment a
+   * step unmounts, which fails tests that never touch animation. Stub only the animation primitive
+   * for this file: the components still render and the step state machine is what is under test.
+   */
+  const noopAnimation = () => {
+    const animation: Record<string, unknown> = {
+      cancel() {},
+      currentTime: 0,
+      effect: null,
+      finish() {
+        animation.playState = "finished";
+      },
+      id: "",
+      oncancel: null,
+      onfinish: null,
+      pause() {},
+      pending: false,
+      play() {},
+      playbackRate: 1,
+      playState: "running",
+      replaceState: "active",
+      reverse() {},
+      startTime: 0,
+      timeline: null,
+      updatePlaybackRate() {},
+      addEventListener() {},
+      removeEventListener() {},
+      dispatchEvent() {
+        return true;
+      },
+      commitStyles() {},
+      persist() {},
+      updateTiming() {},
+    };
+    // Resolve on the next turn, like a zero-duration animation: `motion` awaits `finished` before
+    // running `onAnimationComplete`, which the wizard uses to navigate after the fade.
+    animation.ready = new Promise<void>((resolve) => setTimeout(resolve, 0));
+    animation.finished = (animation.ready as Promise<void>).then(() => {
+      animation.playState = "finished";
+      (animation.onfinish as (() => void) | null)?.();
+    });
+    return animation as unknown as Animation;
+  };
+  Element.prototype.animate = noopAnimation;
+  Document.prototype.getAnimations = () => [];
+  Element.prototype.getAnimations = () => [];
+});
 afterEach(cleanup);
 afterAll(async () => {
   await settleReactWork();
@@ -202,6 +252,7 @@ test("the provider step holds nothing to enter, and Back returns to welcome", as
   );
 
   fireEvent.click(await view.findByRole("button", { name: "Continue" }));
+  expect(await view.findByText("No keys to enter")).toBeTruthy();
   // Nothing was entered here, so the way back is the same Back every step has.
   fireEvent.click(await view.findByRole("button", { name: "Back" }));
   expect(await view.findByText("Welcome to ORBO")).toBeTruthy();
@@ -215,9 +266,25 @@ test("a chosen first Bot completes onboarding into its conversation", async () =
     seededClient({ user: user(), health: connectedHealth, agents: roster }),
   );
 
-  // Forward through both steps.
+  // Forward through the first steps, then acknowledge the policy step.
   fireEvent.click(await view.findByRole("button", { name: "Continue" }));
   fireEvent.click(await view.findByRole("button", { name: "Continue" }));
+  expect(await view.findByText("Before you start")).toBeTruthy();
+  // The way forward is closed until the policy is acknowledged.
+  expect(
+    (view.getByRole("button", { name: "Continue" }) as HTMLButtonElement)
+      .disabled,
+  ).toBe(true);
+  fireEvent.click(
+    view.getByRole("checkbox", {
+      name: /I understand how Bots act on this deployment/,
+    }),
+  );
+  expect(
+    (view.getByRole("button", { name: "Continue" }) as HTMLButtonElement)
+      .disabled,
+  ).toBe(false);
+  fireEvent.click(view.getByRole("button", { name: "Continue" }));
 
   const pick = await view.findByRole("button", { name: /Scout/ });
   fireEvent.click(pick);
@@ -249,7 +316,13 @@ test("finishing without a choice lands at home, as it always has", async () => {
 
   fireEvent.click(await view.findByRole("button", { name: "Continue" }));
   fireEvent.click(await view.findByRole("button", { name: "Continue" }));
-  fireEvent.click(await view.findByRole("button", { name: "Get started" }));
+  fireEvent.click(
+    await view.findByRole("checkbox", {
+      name: /I understand how Bots act on this deployment/,
+    }),
+  );
+  fireEvent.click(view.getByRole("button", { name: "Continue" }));
+  fireEvent.click(view.getByRole("button", { name: "Get started" }));
 
   await waitFor(
     () => {
@@ -257,4 +330,25 @@ test("finishing without a choice lands at home, as it always has", async () => {
     },
     { timeout: 4000 },
   );
+});
+
+test("the policy step states what the deployment enforces and records", async () => {
+  mockFetch();
+  const { view } = renderWizard(
+    seededClient({ user: user(), health: connectedHealth, agents: [] }),
+  );
+
+  fireEvent.click(await view.findByRole("button", { name: "Continue" }));
+  fireEvent.click(await view.findByRole("button", { name: "Continue" }));
+  expect(await view.findByText("Before you start")).toBeTruthy();
+  expect(
+    view.getByText(
+      /Every action a Bot takes is written to the deployment's audit trail/,
+    ),
+  ).toBeTruthy();
+  expect(
+    view.getByText(/Credentials and account connections are encrypted at rest/),
+  ).toBeTruthy();
+  // Nothing is recorded until the wizard completes: no acceptance POST exists apart from it.
+  expect(posts).toEqual([]);
 });

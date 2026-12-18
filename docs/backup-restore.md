@@ -1,10 +1,11 @@
 # Backup and restore
 
-No automated backup ships with ORBO today. There is no backup script in `scripts/`, no backup
-service in `deploy/compose/docker-compose.yml`, and no scheduled dump anywhere in the tree. The bundled database
-in the Helm chart says so explicitly: nothing about that shape gives you backups, failover, or
-point-in-time recovery. What follows is what to back up, and how to restore it, using the pieces
-the repo already documents.
+ORBO ships one backup script, `scripts/backup.sh` (D7): a custom-format `pg_dump`, a copy of the
+deployment's `.env` beside it, a manifest with sizes and checksums, and rotation of old snapshots.
+Nothing schedules it for you — a cron entry or systemd timer on the host is the operator's (see
+[Automating backups](#automating-backups)). There is still no backup service in
+`deploy/compose/docker-compose.yml`, and the bundled database in the Helm chart says so explicitly:
+nothing about that shape gives you backups, failover, or point-in-time recovery.
 
 The design goal, stated in `server/src/db/schema/core.ts`, is that one `pg_dump` restores a
 deployment. Attachments live in Postgres rows for exactly this reason: a volume would split the
@@ -50,6 +51,79 @@ RPO ≤ 24 hours from the daily dump above, RTO ≤ 4 hours for a restore drill]
 
 ## Backing up
 
+### The script
+
+Run `scripts/backup.sh` from the deployment root on the machine that holds `.env`:
+
+```sh
+bash scripts/backup.sh                      # into .backups/<UTC timestamp>/ (default keep 14)
+bash scripts/backup.sh --out /srv/orbo-backups --keep 30
+bash scripts/backup.sh --env /etc/orbo/.env # when .env is not the deployment root's
+```
+
+It writes one timestamped directory (`YYYYMMDDTHHMMSSZ`) per run, mode `0700`, files mode `0600`:
+
+| File | What it is |
+| ---- | ---------- |
+| `orbo.dump` | `pg_dump --format=custom --no-owner --no-privileges` — compressed, selectively restorable, checked by `pg_restore` |
+| `env.backup` | the deployment's `.env`, holding `KEY_ENCRYPTION_KEY`, `BETTER_AUTH_SECRET`, `DATABASE_URL` and provider secrets |
+| `manifest.txt` | creation time, host, byte sizes, and sha256 of both files where `sha256sum`/`shasum` exists |
+
+- **Requirements:** `pg_dump` on `PATH` matching the server's major version, or `ORBO_PG_DUMP`
+  naming it. The database URL comes from `DATABASE_URL` in the env file, or
+  `ORBO_BACKUP_DATABASE_URL` when set. Secrets are never printed to stdout.
+- **Exit codes:** `0` ok; `2` usage or configuration (missing env file, missing `DATABASE_URL`, a
+  bad `--keep`); `1` backup failed — a partial snapshot is deleted, nothing is rotated.
+- **Rotation:** only timestamp-named directories under `--out` are considered; the newest
+  `--keep` (default 14) are kept and older ones are removed. Anything else in that directory is
+  left alone. A second run inside the same second refuses rather than overwriting.
+- **What it does not copy:** `egress.env`, `.langchain/`, `container-images.json` and the release
+  version. Copy those (or the whole deployment root minus `.backups`) to secure storage separately.
+- **`KEY_ENCRYPTION_KEY` policy (D7):** the key is not in the database and not in any dump. Lose
+  it and every vault credential and registered SSO config in the dump is unreadable; rotate it
+  only through the documented re-encrypt path. Keep `env.backup` with the same care as the key
+  itself, preferably in a separate offline location from `orbo.dump`. Never commit a backup: one
+  taken beside `.env` once carried live keys into a commit (see `tests/clean-checkout.test.ts`).
+
+### Automating backups
+
+`scripts/backup.sh` is deliberately not self-scheduling. Pick one of these on the host (or VM)
+that runs the database and holds `.env`:
+
+```sh
+# Linux, systemd timer: daily at 02:30 UTC
+# /etc/systemd/system/orbo-backup.service
+[Unit]
+Description=ORBO database backup
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/orbo
+ExecStart=/usr/bin/env bash scripts/backup.sh --out /srv/orbo-backups --keep 30
+# /etc/systemd/system/orbo-backup.timer
+[Unit]
+Description=Daily ORBO backup
+[Timer]
+OnCalendar=*-*-* 02:30:00 UTC
+Persistent=true
+[Install]
+WantedBy=timers.target
+# then: systemctl daemon-reload && systemctl enable --now orbo-backup.timer
+```
+
+```cron
+# crontab -e (the user that can read the deployment's .env)
+30 2 * * * cd /opt/orbo && bash scripts/backup.sh --out /srv/orbo-backups --keep 30 >> /var/log/orbo-backup.log 2>&1
+```
+
+- Schedule the backup **before** whatever copies `--out` off-site (or add the copy to the same
+  timer/cron line), so the off-site copy always sees a complete timestamped directory.
+- A managed database (RDS, Cloud SQL, Azure Database) still gets the provider's snapshots **and**
+  this logical dump: the snapshot restores the instance, the dump restores a deployment.
+- Check the backup log or the newest `manifest.txt` after the first scheduled run, and restore one
+  snapshot as a drill before relying on it.
+
+### By hand
+
 Logical dump against the running database (works for compose, embedded, and managed Postgres):
 
 ```sh
@@ -70,10 +144,14 @@ files above.
    no recovery from a lost key: vault-encrypted credentials stay unreadable.
 2. Provision an empty PostgreSQL with the `vector` extension (pgvector/pg17 image for
    compose/embedded; the administrative role creates the extension once on a managed database).
-3. Restore the dump:
+3. Restore the dump — the file `scripts/backup.sh` wrote (`orbo.dump` in the newest snapshot
+   directory), or a hand-made `orbo-backup.dump`:
    ```sh
-   pg_restore -d "postgres://orbo:orbo@localhost:5432/orbo" orbo-backup.dump
+   pg_restore --no-owner --no-privileges -d "postgres://orbo:orbo@localhost:5432/orbo" .backups/<timestamp>/orbo.dump
    ```
+   Check the file against `dump_sha256` in the snapshot's `manifest.txt` first. On a database that
+   already has the schema, `--clean --if-exists` drops and recreates the objects; on the empty
+   database of step 2 it is not needed.
 4. Run migrations for the release being restored (`container-images.json` says which one):
    - From a clone: `bun run --filter server db:migrate`, or `bash scripts/start.sh`, which
      applies existing migrations at start.

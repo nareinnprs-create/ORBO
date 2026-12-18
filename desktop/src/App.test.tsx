@@ -632,8 +632,8 @@ test.each([false, true])(
     const root = "/tmp/successful-setup-root";
     setupRootConfiguration("/tmp/default-root", async () => ({
       values: {
-        INTELLIGENCE_API_URL: "https://own.example/api",
-        INTELLIGENCE_GATEWAY_WS_URL: "wss://own.example/ws",
+        ORBO_INTELLIGENCE_API_URL: "https://own.example/api",
+        ORBO_INTELLIGENCE_GATEWAY_WS_URL: "wss://own.example/ws",
       },
       saved: { ...savedOpenAiConfiguration().saved, model: "open-ai-api-key" },
       launch: { harness: { id: "mastra" } },
@@ -951,8 +951,8 @@ function useInterruptedShutdownSetup() {
   const notice = "ORBO had trouble shutting down last time.";
   setupRootConfiguration("/tmp/default-root", async () => ({
     values: {
-      INTELLIGENCE_API_URL: "https://own.example/api",
-      INTELLIGENCE_GATEWAY_WS_URL: "wss://own.example/ws",
+      ORBO_INTELLIGENCE_API_URL: "https://own.example/api",
+      ORBO_INTELLIGENCE_GATEWAY_WS_URL: "wss://own.example/ws",
     },
     saved: { ...savedOpenAiConfiguration().saved, model: "open-ai-api-key" },
     launch: { harness: { id: "mastra" } },
@@ -1565,9 +1565,9 @@ test("disabled Virtual Machine Platform displays its feature-specific fix and bl
 });
 
 type ExistingConfigurationValues = {
-  INTELLIGENCE_API_KEY?: string;
-  INTELLIGENCE_API_URL?: string;
-  INTELLIGENCE_GATEWAY_WS_URL?: string;
+  ORBO_INTELLIGENCE_API_KEY?: string;
+  ORBO_INTELLIGENCE_API_URL?: string;
+  ORBO_INTELLIGENCE_GATEWAY_WS_URL?: string;
   OPENAI_API_KEY?: string;
   ANTHROPIC_API_KEY?: string;
   OPENAI_BASE_URL?: string;
@@ -1818,7 +1818,7 @@ test("Change the model after an Ask failure stops the stack and reaches the prov
     if (command === "already_configured") {
       return {
         values: {
-          INTELLIGENCE_API_KEY: "ck-test",
+          ORBO_INTELLIGENCE_API_KEY: "ck-test",
           OPENAI_API_KEY: "sk-test",
         },
         saved: {
@@ -2491,9 +2491,9 @@ test.each([
       pending.response.resolve({
         ...savedOpenAiConfiguration(),
         values: {
-          INTELLIGENCE_API_KEY: "ck-synthetic-stale",
-          INTELLIGENCE_API_URL: "https://stale.example/api",
-          INTELLIGENCE_GATEWAY_WS_URL: "wss://stale.example/ws",
+          ORBO_INTELLIGENCE_API_KEY: "ck-synthetic-stale",
+          ORBO_INTELLIGENCE_API_URL: "https://stale.example/api",
+          ORBO_INTELLIGENCE_GATEWAY_WS_URL: "wss://stale.example/ws",
         },
       }),
     );
@@ -2528,8 +2528,8 @@ test.each([
       requests[requests.length - 1].response.resolve({
         ...savedOpenAiConfiguration(),
         values: {
-          INTELLIGENCE_API_URL: "https://current.example/api",
-          INTELLIGENCE_GATEWAY_WS_URL: "wss://current.example/ws",
+          ORBO_INTELLIGENCE_API_URL: "https://current.example/api",
+          ORBO_INTELLIGENCE_GATEWAY_WS_URL: "wss://current.example/ws",
         },
       }),
     );
@@ -3161,7 +3161,7 @@ for (const provider of [
 
 test("Start credential failures do not expose a restore action", async () => {
   useCompatibleEndpointSetup({
-    INTELLIGENCE_API_KEY: "synthetic-intelligence",
+    ORBO_INTELLIGENCE_API_KEY: "synthetic-intelligence",
   });
   const previous = invokeHandler;
   invokeHandler = async (command, args) => {
@@ -3172,7 +3172,7 @@ test("Start credential failures do not expose a restore action", async () => {
         [["reco", "very"].join("")]: {
           ticket: "synthetic-one-use",
           operation: "read",
-          setting: "INTELLIGENCE_API_KEY",
+          setting: "ORBO_INTELLIGENCE_API_KEY",
           label: "Restore access to saved setup",
           explanation:
             "This Mac is protecting a credential from your saved ORBO setup. Restoring access may ask macOS to confirm this app. Your saved data stays in place.",

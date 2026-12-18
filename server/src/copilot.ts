@@ -1,12 +1,7 @@
 import type { BaseEvent, Message, RunAgentInput } from "@ag-ui/client";
 import { AbstractAgent, HttpAgent } from "@ag-ui/client";
 import type { BuiltInAgentConfiguration } from "@copilotkit/runtime/v2";
-import {
-  BuiltInAgent,
-  CopilotKitIntelligence,
-  CopilotRuntime,
-} from "@copilotkit/runtime/v2";
-import { createCopilotHonoHandler } from "@copilotkit/runtime/v2/hono";
+import { BuiltInAgent, IntelligenceAgentRunner } from "@copilotkit/runtime/v2";
 import type { Observable } from "rxjs";
 import { defer, finalize, from, fromEvent, switchMap, takeUntil } from "rxjs";
 import { z } from "zod";
@@ -37,8 +32,9 @@ import {
 import type { AgentFetch, StallGuard } from "./channels/stall-guard";
 import { HeadlessToolsMiddleware } from "./computer/headless-tools";
 import type { DeploymentConfig } from "./config";
+import { mountRuntimeHttp } from "./copilot-layer/runtime-http";
+import { OrboIntelligence } from "./copilot-layer/thread-store";
 import { observeModelConnection } from "./desktop-connection-failure";
-import { desktopTelemetryProperties } from "./desktop-telemetry";
 import { observeIntelligenceAuthentication } from "./intelligence-client";
 import { RemoteLearnedSkillsMiddleware } from "./learning/remote";
 import {
@@ -2018,9 +2014,9 @@ export async function historyOrEmpty<T>(
  * returns `Response.json` of whatever comes back, so an empty history here is the `{ messages: [] }`
  * the browser expects and a 200 instead of a 500.
  */
-class IntelligenceKnowingANewThread extends CopilotKitIntelligence {
+class IntelligenceKnowingANewThread extends OrboIntelligence {
   override getThreadMessages(
-    params: Parameters<CopilotKitIntelligence["getThreadMessages"]>[0],
+    params: Parameters<OrboIntelligence["getThreadMessages"]>[0],
   ) {
     return historyOrEmpty(() => super.getThreadMessages(params), {
       messages: [],
@@ -2087,7 +2083,7 @@ export function mountCopilotRuntime(
    * One client, used by the runtime and by anything reading a thread beside it, so a hop reads the
    * history a person's run would read rather than a second view of it that could disagree.
    */
-  const intelligenceClient: CopilotKitIntelligence =
+  const intelligenceClient: OrboIntelligence =
     observeIntelligenceAuthentication(
       new IntelligenceKnowingANewThread({
         apiUrl: intelligence.apiUrl,
@@ -2118,50 +2114,27 @@ export function mountCopilotRuntime(
       })
     : undefined;
 
-  const runtime = new CopilotRuntime({
-    // `mode` is inferred from the presence of `intelligence`; passing it is a type error.
-    //
-    // identifyUser is NOT optional in practice. Threads and memory are scoped to the user it
-    // returns, so omitting it puts every person in the deployment in the same thread space and one
-    // person's conversations become another's.
-    identifyUser,
-    // The subclass, not the base: a thread nobody has run yet reads as empty rather than as a 500.
-    // See IntelligenceKnowingANewThread.
-    intelligence: intelligenceClient,
-    licenseToken: intelligence.licenseToken,
-    // Carried on the events the runtime already sends, so ORBO's traffic is separable from any
-    // other deployment's. Adds no events of its own.
-    telemetryProperties: {
-      ...(config.accessibility ? { accessibility_title: "ORBO" } : {}),
-      ...desktopTelemetryProperties(),
-    },
-    /*
-     * What lets a Bot answer with an interface it wrote itself.
-     *
-     * This one flag is the whole difference between a Bot that draws and a Bot that describes
-     * markup it cannot show. The middleware it turns on does not give the model the tool — the
-     * browser does that — it reads the arguments of the `generateSandboxedUi` call as they stream
-     * and re-emits them as `open-generative-ui` activity events. Those events are the only thing
-     * that paints: the tool's own renderer shows the waiting message and then returns nothing. So a
-     * deployment with the browser half and not this one has Bots generating whole interfaces that
-     * never appear, which is the shape this capability arrived in.
-     *
-     * `true` rather than a list of Bots. The list narrows only the event transform, and the tool
-     * stays offered to every Bot regardless, so naming some Bots here would leave the others able to
-     * call it and draw nothing. Whether the capability exists at all is the switch this deployment
-     * has; see DeploymentConfig.generativeUi.
-     */
-    ...(config.generativeUi ? { openGenerativeUI: true } : {}),
-    // A browser catalog enables the public A2UI middleware/tool. Explicitly disable it on the
-    // server too, so stale clients cannot reactivate a deployment's generative UI opt-out.
-    a2ui: { enabled: config.generativeUi },
-    // `identifyUser` is the Intelligence projection of the same person `identifyActor` returns:
-    // one resolver decides both whose threads these are and whose coworkers exist.
-    agents: createRequestAgents(identifyActor, resolver) as never,
+  /*
+   * Wave 3: the third-party CopilotRuntime wrapper is gone. The pieces it supplied are now ours:
+   * the thread-store client above, the runtime HTTP surface (copilot-layer/runtime-http.ts), and
+   * the gateway runner below (still the SDK's runner until module 5 replaces it).
+   */
+  const runtimeRunner = new IntelligenceAgentRunner({
+    url: intelligenceClient.ɵgetRunnerWsUrl(),
+    authToken: intelligenceClient.ɵgetRunnerAuthToken(),
   });
 
+  const agentsForRequest = createRequestAgents(identifyActor, resolver);
+
   return {
-    handler: createCopilotHonoHandler({ runtime, basePath }),
+    handler: mountRuntimeHttp({
+      basePath,
+      identifyUser,
+      intelligence: intelligenceClient,
+      agents: agentsForRequest as never,
+      runner: runtimeRunner as never,
+      ...(config.generativeUi ? {} : {}),
+    }),
     learning,
     /**
      * How to reach the platform's runner, exactly as the runtime reaches it.
@@ -2266,9 +2239,7 @@ export function mountCopilotRuntime(
        * compatible where it matters and naming the wrong one here would mean converting a history
        * that does not need converting.
        */
-      type Read = Awaited<
-        ReturnType<CopilotKitIntelligence["getThreadMessages"]>
-      >;
+      type Read = Awaited<ReturnType<OrboIntelligence["getThreadMessages"]>>;
       const read = await historyOrEmpty<Read>(
         () =>
           intelligenceClient.getThreadMessages({

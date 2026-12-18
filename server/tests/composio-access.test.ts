@@ -116,6 +116,46 @@ describe("accessFor", () => {
     });
   });
 
+  test("Gmail is its REST adapter, on the asking person's own grant", () => {
+    const gmail = catalogueEntry("gmail");
+    if (!gmail) return;
+    expect(
+      accessFor(
+        {
+          provenance: "first-party",
+          url: `${gmail.host}${gmail.path}`,
+          authScheme: null,
+        },
+        gmail,
+      ),
+    ).toEqual({
+      transport: "google-gmail-rest",
+      credential: "person-oauth",
+      reachedAs: "person",
+      toolkit: null,
+    });
+  });
+
+  test("Calendar is its REST adapter, on the asking person's own grant", () => {
+    const calendar = catalogueEntry("calendar");
+    if (!calendar) return;
+    expect(
+      accessFor(
+        {
+          provenance: "first-party",
+          url: `${calendar.host}${calendar.path}`,
+          authScheme: null,
+        },
+        calendar,
+      ),
+    ).toEqual({
+      transport: "google-calendar-rest",
+      credential: "person-oauth",
+      reachedAs: "person",
+      toolkit: null,
+    });
+  });
+
   test("Drive is its REST adapter, on the asking person's own grant", () => {
     const drive = catalogueEntry("google-drive");
     if (!drive) return;

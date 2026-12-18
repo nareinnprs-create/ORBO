@@ -6,8 +6,8 @@ import {
 } from "@tanstack/react-router";
 import { useEffect } from "react";
 import AgentOrb from "@/components/agents/orb/agent-orb";
-import { Button } from "@/components/ui/button";
 import { ThemeProvider } from "@/components/theme-provider";
+import { Button } from "@/components/ui/button";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { RouterContext } from "../router-context";
 import "@fontsource-variable/inter/wght.css";

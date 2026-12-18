@@ -1,0 +1,771 @@
+import { describe, expect, test } from "bun:test";
+import type { WorkItem, WorkQueue } from "../src/work/queue";
+import {
+  configured,
+  evidenceBrief,
+  MAX_RESEARCH_SOURCES,
+  parallelSources,
+  type ResearchRequest,
+  type ResearchTransport,
+  requestedUrls,
+  runResearchTask,
+  selectParallelConnector,
+  sourcesFromResult,
+} from "../src/work/research";
+import {
+  offerResearch,
+  researchPayload,
+  runClaimedResearch,
+  sweepResearch,
+} from "../src/work/research-runner";
+import type { Task, TaskLedger, TaskReceipt, TaskRun } from "../src/work/tasks";
+
+/**
+ * The research pipeline and its Work producer/runner (WS-04; 08 §2; 09 §2).
+ *
+ * No database, no network and no vendor: the transport is a stub recording each governed call,
+ * and the ledger/queue are in-memory fakes over the real interfaces. What is under test is the
+ * contract — sample vs live, requested URLs, evidence-only brief with limitations, governed
+ * transport routing (authenticated Parallel preferred), offer/start/finish/receipt discipline,
+ * idempotent replay, and a failure that is a row rather than a throw.
+ */
+
+function memoryLedger(
+  now: () => Date = () => new Date("2026-12-19T00:00:00.000Z"),
+) {
+  const tasks = new Map<string, Task>();
+  const runs = new Map<string, TaskRun>();
+  const receipts = new Map<string, TaskReceipt>();
+  let n = 0;
+  const ledger: TaskLedger = {
+    async offer(input) {
+      for (const task of tasks.values())
+        if (task.key === input.key) return { task, offered: false };
+      const task: Task = {
+        id: `task_${++n}`,
+        key: input.key,
+        producer: input.producer,
+        scheduledFor: input.scheduledFor,
+        status: "open",
+        createdAt: now(),
+      };
+      tasks.set(task.id, task);
+      return { task, offered: true };
+    },
+    async startRun(taskId) {
+      const task = tasks.get(taskId);
+      if (!task) throw new Error("That task does not exist.");
+      if (task.status !== "open") throw new Error("That task has already run.");
+      task.status = "running";
+      const run: TaskRun = {
+        id: `run_${++n}`,
+        taskId,
+        status: "running",
+        startedAt: now(),
+        finishedAt: null,
+        error: null,
+      };
+      runs.set(run.id, run);
+      return run;
+    },
+    async finishRun(runId, status, error) {
+      const run = runs.get(runId);
+      if (!run) throw new Error("That run does not exist.");
+      if (run.status !== "running") return run;
+      run.status = status;
+      run.finishedAt = now();
+      run.error = error ?? null;
+      const task = tasks.get(run.taskId);
+      if (task) task.status = status;
+      return run;
+    },
+    async recordReceipt(runId, input) {
+      for (const receipt of receipts.values())
+        if (receipt.runId === runId) return receipt;
+      const run = runs.get(runId);
+      if (!run) throw new Error("That run does not exist.");
+      if (run.status === "running")
+        throw new Error("an open run has no outcome to receipt");
+      const receipt: TaskReceipt = {
+        id: `receipt_${++n}`,
+        taskId: run.taskId,
+        runId,
+        kind: "receipt",
+        title: input.title,
+        detail: input.detail,
+        at: now(),
+      };
+      receipts.set(receipt.id, receipt);
+      return receipt;
+    },
+    async runForTask(taskId) {
+      return [...runs.values()].find((run) => run.taskId === taskId) ?? null;
+    },
+    async receiptForRun(runId) {
+      return (
+        [...receipts.values()].find((receipt) => receipt.runId === runId) ??
+        null
+      );
+    },
+    async counts() {
+      return { tasks: tasks.size, runs: runs.size, receipts: receipts.size };
+    },
+  };
+  return { ledger, tasks, runs, receipts };
+}
+
+function memoryQueue() {
+  const items = new Map<
+    string,
+    { kind: string; key: string; payload: Record<string, unknown> }
+  >();
+  const finished: string[] = [];
+  const released: string[] = [];
+  const queue: WorkQueue = {
+    async offer(item) {
+      if (items.has(`${item.kind}:${item.key}`)) return "already";
+      items.set(`${item.kind}:${item.key}`, {
+        kind: item.kind,
+        key: item.key,
+        payload: item.payload ?? {},
+      });
+      return "queued";
+    },
+    async claim(input) {
+      const claimed: WorkItem[] = [];
+      for (const item of items.values()) {
+        if (claimed.length >= (input.limit ?? 1)) break;
+        if (item.kind !== input.kind) continue;
+        if (finished.includes(item.key)) continue;
+        claimed.push({ ...item, attempts: 1 });
+      }
+      return claimed;
+    },
+    async renew() {
+      return true;
+    },
+    async finish(input) {
+      finished.push(input.key);
+      return true;
+    },
+    async release(input) {
+      released.push(input.key);
+      return true;
+    },
+    async purge() {
+      return 0;
+    },
+  };
+  return { queue, items, finished, released };
+}
+
+type Call = { ref: string; args: Record<string, unknown> };
+
+function stubTransport(
+  options: {
+    search?: unknown;
+    fetch?: unknown;
+    granted?: string[];
+    servers?: { id: string; title: string; url: string }[];
+    fail?: string;
+  } = {},
+) {
+  const calls: Call[] = [];
+  const transport: ResearchTransport = {
+    async callTool(input) {
+      calls.push({ ref: input.ref, args: input.args });
+      if (options.fail && input.ref.includes(options.fail))
+        return { text: "provider exploded", isError: true };
+      const payload = input.ref.endsWith("web_search")
+        ? (options.search ?? {
+            results: [
+              {
+                url: "https://a.example/1",
+                title: "A",
+                excerpts: ["alpha evidence"],
+              },
+            ],
+          })
+        : (options.fetch ?? {
+            results: [
+              {
+                url: "https://a.example/1",
+                title: "A",
+                excerpts: ["alpha evidence from the page"],
+              },
+            ],
+          });
+      return { text: JSON.stringify(payload), isError: false };
+    },
+    async listForAgent() {
+      return {
+        tools: (
+          options.granted ?? ["parallel/web_search", "parallel/web_fetch"]
+        ).map((ref) => ({ ref, toolName: ref.split("/")[1] ?? ref })),
+      };
+    },
+    async listServers() {
+      return (
+        options.servers ?? [
+          {
+            id: "parallel",
+            title: "Parallel Search",
+            url: "https://search.parallel.ai/mcp",
+          },
+        ]
+      );
+    },
+  };
+  return { transport, calls };
+}
+
+describe("requestedUrls", () => {
+  test("extracts sentence URLs without trailing punctuation", () => {
+    expect(
+      requestedUrls("Read https://example.com/a, then https://example.org/b."),
+    ).toEqual(["https://example.com/a", "https://example.org/b"]);
+  });
+
+  test("splits markdown link labels from their destinations and de-duplicates", () => {
+    expect(
+      requestedUrls(
+        "[https://a.example](https://b.example) and https://a.example",
+      ),
+    ).toEqual(["https://a.example", "https://b.example"]);
+  });
+
+  test("drops an unbalanced closing bracket", () => {
+    expect(requestedUrls("(see https://example.com/page)")).toEqual([
+      "https://example.com/page",
+    ]);
+  });
+});
+
+describe("sourcesFromResult", () => {
+  test("reads structuredContent and keeps at most five sources", () => {
+    const results = Array.from({ length: 7 }, (_, i) => ({
+      url: `https://s${i}.example/`,
+      title: `S${i}`,
+      excerpts: [`text ${i}`],
+    }));
+    const sources = sourcesFromResult({ structuredContent: { results } });
+    expect(sources).toHaveLength(MAX_RESEARCH_SOURCES);
+    expect(sources[0]).toEqual({
+      title: "S0",
+      url: "https://s0.example/",
+      text: "text 0",
+    });
+  });
+
+  test("reads a JSON text part when there is no structured content", () => {
+    const sources = sourcesFromResult({
+      content: [
+        {
+          type: "text",
+          text: JSON.stringify({
+            results: [{ url: "https://x.example/", excerpts: ["from text"] }],
+          }),
+        },
+      ],
+    });
+    expect(sources).toEqual([
+      {
+        title: "https://x.example/",
+        url: "https://x.example/",
+        text: "from text",
+      },
+    ]);
+  });
+
+  test("discards malformed, credential-bearing and empty sources with a warning", () => {
+    const warnings: string[] = [];
+    const sources = sourcesFromResult(
+      {
+        structuredContent: {
+          results: [
+            {
+              url: "https://user:pass@x.example/",
+              excerpts: ["no credentials"],
+            },
+            { url: "https://empty.example/", excerpts: ["  "] },
+            { url: "ftp://x.example/", excerpts: ["not http"] },
+            { url: "https://ok.example/", excerpts: ["kept"] },
+          ],
+          errors: [{ message: "one page failed" }],
+        },
+      },
+      (line) => warnings.push(line),
+    );
+    expect(sources.map((source) => source.url)).toEqual([
+      "https://ok.example/",
+    ]);
+    expect(warnings.some((line) => line.includes("3 malformed or empty"))).toBe(
+      true,
+    );
+    expect(
+      warnings.some((line) => line.includes("1 source extraction error")),
+    ).toBe(true);
+  });
+
+  test("an isError result is a failure, not an empty list", () => {
+    expect(() => sourcesFromResult({ isError: true })).toThrow(
+      /could not complete/,
+    );
+  });
+
+  test("invalid JSON is refused", () => {
+    expect(() =>
+      sourcesFromResult({ content: [{ type: "text", text: "not json" }] }),
+    ).toThrow(/invalid response/);
+  });
+});
+
+describe("selectParallelConnector", () => {
+  test("prefers the authenticated connector when both are granted", async () => {
+    const { transport } = stubTransport({
+      servers: [
+        { id: "parallel", title: "Parallel", url: "" },
+        { id: "parallel-authenticated", title: "Parallel (key)", url: "" },
+      ],
+      granted: [
+        "parallel/web_search",
+        "parallel/web_fetch",
+        "parallel-authenticated/web_search",
+        "parallel-authenticated/web_fetch",
+      ],
+    });
+    expect(await selectParallelConnector(transport, "bot")).toBe(
+      "parallel-authenticated",
+    );
+  });
+
+  test("falls back to anonymous and refuses when a tool is not granted", async () => {
+    const anonymous = stubTransport({
+      servers: [
+        { id: "parallel", title: "Parallel", url: "" },
+        { id: "parallel-authenticated", title: "Parallel (key)", url: "" },
+      ],
+      granted: [
+        "parallel/web_search",
+        "parallel/web_fetch",
+        "parallel-authenticated/web_search",
+      ],
+    });
+    expect(await selectParallelConnector(anonymous.transport, "bot")).toBe(
+      "parallel",
+    );
+    const none = stubTransport({ granted: ["parallel/web_search"] });
+    expect(await selectParallelConnector(none.transport, "bot")).toBeNull();
+  });
+});
+
+describe("parallelSources through the governed transport", () => {
+  test("searches then fetches through the granted connector", async () => {
+    const { transport, calls } = stubTransport();
+    const pages = await parallelSources({
+      transport,
+      botId: "bot-1",
+      actorId: "actor-1",
+      objective: "What is new in batteries?",
+      sessionId: "session-1",
+    });
+    expect(pages).toHaveLength(1);
+    expect(calls.map((call) => call.ref)).toEqual([
+      "parallel/web_search",
+      "parallel/web_fetch",
+    ]);
+    expect(calls[0]?.args.session_id).toBe("session-1");
+    expect(calls[1]?.args.urls).toEqual(["https://a.example/1"]);
+  });
+
+  test("explicit URLs skip the search call and are capped at five", async () => {
+    const urls = Array.from({ length: 7 }, (_, i) => `https://s${i}.example/`);
+    const { transport, calls } = stubTransport({
+      fetch: { results: urls.map((url) => ({ url, excerpts: ["evidence"] })) },
+    });
+    const warnings: string[] = [];
+    const pages = await parallelSources({
+      transport,
+      botId: "bot-1",
+      actorId: "actor-1",
+      objective: "compare",
+      urls,
+      onWarning: (line) => warnings.push(line),
+    });
+    expect(calls.map((call) => call.ref)).toEqual(["parallel/web_fetch"]);
+    const sent = calls[0]?.args.urls;
+    expect(Array.isArray(sent) ? sent.length : 0).toBe(5);
+    expect(pages).toHaveLength(5);
+    expect(warnings.some((line) => line.includes("first five URLs"))).toBe(
+      true,
+    );
+  });
+
+  test("a provider error result becomes a failure, not silent empty evidence", async () => {
+    const { transport } = stubTransport({ fail: "web_search" });
+    await expect(
+      parallelSources({
+        transport,
+        botId: "bot-1",
+        actorId: "actor-1",
+        objective: "anything",
+      }),
+    ).rejects.toThrow(/Parallel could not complete/);
+  });
+
+  test("an empty search result is refused rather than inventing sources", async () => {
+    const { transport } = stubTransport({ search: { results: [] } });
+    await expect(
+      parallelSources({
+        transport,
+        botId: "bot-1",
+        actorId: "actor-1",
+        objective: "anything",
+      }),
+    ).rejects.toThrow(/found no usable sources/);
+  });
+
+  test("no granted Parallel connector fails closed before any call", async () => {
+    const { transport, calls } = stubTransport({ granted: [] });
+    await expect(
+      parallelSources({
+        transport,
+        botId: "bot-1",
+        actorId: "actor-1",
+        objective: "anything",
+      }),
+    ).rejects.toThrow(/not configured/);
+    expect(calls).toHaveLength(0);
+  });
+
+  test("an aborted signal stops before any call", async () => {
+    const { transport, calls } = stubTransport();
+    const controller = new AbortController();
+    controller.abort();
+    await expect(
+      parallelSources({
+        transport,
+        botId: "bot-1",
+        actorId: "actor-1",
+        objective: "anything",
+        signal: controller.signal,
+      }),
+    ).rejects.toThrow();
+    expect(calls).toHaveLength(0);
+  });
+});
+
+describe("configured", () => {
+  test("sample needs nothing; live needs a transport or the browser worker", () => {
+    expect(configured({ mode: "sample" }, undefined)).toBe(true);
+    expect(configured({ mode: "live" }, undefined)).toBe(false);
+    expect(configured({ mode: "live" }, stubTransport().transport)).toBe(true);
+    expect(
+      configured(
+        {
+          mode: "live",
+          provider: "browser",
+          browserUrl: "http://b",
+          browserSecret: "s",
+        },
+        undefined,
+      ),
+    ).toBe(true);
+    expect(
+      configured(
+        { mode: "live", provider: "disabled" },
+        stubTransport().transport,
+      ),
+    ).toBe(false);
+  });
+});
+
+describe("evidenceBrief", () => {
+  test("quotes sources and appends limitations", () => {
+    const brief = evidenceBrief(
+      "topic",
+      [{ title: "A", url: "https://a.example/", text: "alpha" }],
+      ["one page missing"],
+    );
+    expect(brief).toContain("Research brief: topic");
+    expect(brief).toContain("https://a.example/");
+    expect(brief).toContain("Limitations:");
+    expect(brief).toContain("- one page missing");
+  });
+});
+
+describe("runResearchTask on the unified ledger", () => {
+  const base = (
+    ledger: TaskLedger,
+  ): ResearchRequest & { ledger: TaskLedger } => ({
+    ledger,
+    key: "research:r1",
+    objective: "Battery trends",
+    botId: "bot-1",
+    actorId: "actor-1",
+    at: new Date("2026-12-19T00:00:00.000Z"),
+  });
+
+  test("sample mode writes one task, run and receipt with no transport call", async () => {
+    const { ledger } = memoryLedger();
+    const { transport, calls } = stubTransport();
+    const result = await runResearchTask({
+      ...base(ledger),
+      config: { mode: "sample" },
+      transport,
+    });
+    expect(result.offered).toBe(true);
+    expect(result.task.producer).toEqual({
+      kind: "research",
+      id: "research-pipeline",
+    });
+    expect(result.run.status).toBe("succeeded");
+    expect(result.receipt.title).toBe("Research sample ready");
+    expect(result.result?.sample).toBe(true);
+    expect(result.result?.sources.length).toBe(2);
+    expect(calls).toHaveLength(0);
+  });
+
+  test("live Parallel mode writes an evidence brief citing the sources", async () => {
+    const { ledger } = memoryLedger();
+    const { transport, calls } = stubTransport();
+    const result = await runResearchTask({
+      ...base(ledger),
+      config: { mode: "live" },
+      transport,
+    });
+    expect(result.run.status).toBe("succeeded");
+    expect(result.receipt.title).toBe("Research brief ready");
+    expect(result.result?.sample).toBe(false);
+    expect(result.result?.sources[0]?.url).toBe("https://a.example/1");
+    expect(result.result?.text).toContain("https://a.example/1");
+    expect(calls).toHaveLength(2);
+  });
+
+  test("the same key replays the existing triple without calling the pipeline again", async () => {
+    const { ledger, tasks, runs, receipts } = memoryLedger();
+    const { transport, calls } = stubTransport();
+    const first = await runResearchTask({
+      ...base(ledger),
+      config: { mode: "live" },
+      transport,
+    });
+    const second = await runResearchTask({
+      ...base(ledger),
+      config: { mode: "live" },
+      transport,
+    });
+    expect(second.offered).toBe(false);
+    expect(second.task.id).toBe(first.task.id);
+    expect(second.run.id).toBe(first.run.id);
+    expect(second.receipt.id).toBe(first.receipt.id);
+    expect(calls).toHaveLength(2);
+    expect(tasks.size).toBe(1);
+    expect(runs.size).toBe(1);
+    expect(receipts.size).toBe(1);
+  });
+
+  test("a live failure closes the run as failed and receipts the reason instead of throwing", async () => {
+    const { ledger } = memoryLedger();
+    const { transport } = stubTransport({ fail: "web_fetch" });
+    const result = await runResearchTask({
+      ...base(ledger),
+      key: "research:broken",
+      config: { mode: "live" },
+      transport,
+    });
+    expect(result.run.status).toBe("failed");
+    expect(result.run.error).toContain("Parallel could not complete");
+    expect(result.receipt.title).toBe("Research failed");
+    expect(result.receipt.detail).toContain("Parallel could not complete");
+    expect(result.result).toBeNull();
+  });
+
+  test("an unconfigured live request fails the run rather than returning an empty brief", async () => {
+    const { ledger } = memoryLedger();
+    const result = await runResearchTask({
+      ...base(ledger),
+      key: "research:unconfigured",
+      config: { mode: "live" },
+    });
+    expect(result.run.status).toBe("failed");
+    expect(result.run.error).toContain("Live mode is not configured");
+  });
+
+  test("the browser provider uses the injected capture, never a socket", async () => {
+    const { ledger } = memoryLedger();
+    const captured: string[] = [];
+    const result = await runResearchTask({
+      ...base(ledger),
+      key: "research:browser",
+      objective: "Read https://example.com/page",
+      config: {
+        mode: "live",
+        provider: "browser",
+        browserUrl: "http://browser",
+        browserSecret: "x".repeat(24),
+      },
+      capture: async (url) => {
+        captured.push(url);
+        return { url, title: "Example", text: "Captured body text" };
+      },
+    });
+    expect(result.run.status).toBe("succeeded");
+    expect(captured).toEqual(["https://example.com/page"]);
+    expect(result.result?.sources[0]).toEqual({
+      title: "Example",
+      url: "https://example.com/page",
+      excerpt: "Captured body text",
+    });
+  });
+
+  test("limitations are appended once and reported on the receipt", async () => {
+    const { ledger } = memoryLedger();
+    const { transport } = stubTransport({
+      fetch: {
+        results: [{ url: "https://a.example/1", excerpts: ["ok"] }],
+        warnings: ["partial coverage"],
+      },
+    });
+    const result = await runResearchTask({
+      ...base(ledger),
+      key: "research:limited",
+      objective: "Read https://a.example/1 and https://b.example/2",
+      requestedUrls: ["https://a.example/1", "https://b.example/2"],
+      config: { mode: "live" },
+      transport,
+    });
+    expect(result.run.status).toBe("succeeded");
+    expect(result.result?.limitations.length).toBeGreaterThan(0);
+    expect(result.result?.text).toContain("Limitations:");
+    expect(result.receipt.detail).toContain("limitation");
+  });
+});
+
+describe("research producer and queue runner", () => {
+  test("offerResearch offers the key to the queue once and reports a replay", async () => {
+    const { queue } = memoryQueue();
+    const payload = {
+      objective: "Battery trends",
+      botId: "bot-1",
+      actorId: "actor-1",
+    };
+    const first = await offerResearch({ queue, key: "research:q1", payload });
+    expect(first).toEqual({ queued: "queued" });
+    const second = await offerResearch({ queue, key: "research:q1", payload });
+    expect(second).toEqual({ queued: "already" });
+  });
+
+  test("researchPayload rejects an incomplete payload", () => {
+    expect(researchPayload({ objective: "x", botId: "b" })).toBeNull();
+    expect(
+      researchPayload({ objective: " ", botId: "b", actorId: "a" }),
+    ).toBeNull();
+    expect(
+      researchPayload({
+        objective: "x",
+        botId: "b",
+        actorId: "a",
+        requestedUrls: ["u"],
+      }),
+    ).toEqual({
+      objective: "x",
+      botId: "b",
+      actorId: "a",
+      requestedUrls: ["u"],
+    });
+  });
+
+  test("a claimed research item runs through the ledger and finishes the queue item", async () => {
+    const { ledger, runs } = memoryLedger();
+    const { queue, finished } = memoryQueue();
+    const { transport, calls } = stubTransport();
+    await offerResearch({
+      queue,
+      key: "research:q2",
+      payload: {
+        objective: "Battery trends",
+        botId: "bot-1",
+        actorId: "actor-1",
+      },
+    });
+    const count = await sweepResearch({
+      queue,
+      ledger,
+      owner: "worker-1",
+      transport,
+      config: { mode: "live" },
+    });
+    expect(count).toBe(1);
+    expect(finished).toEqual(["research:q2"]);
+    expect([...runs.values()][0]?.status).toBe("succeeded");
+    expect(calls).toHaveLength(2);
+  });
+
+  test("a malformed payload is released with a reason, not run", async () => {
+    const { ledger, runs } = memoryLedger();
+    const { queue, released } = memoryQueue();
+    const result = await runClaimedResearch(
+      { queue, ledger, owner: "worker-1" },
+      {
+        kind: "research",
+        key: "research:bad",
+        payload: { objective: "x" },
+        attempts: 1,
+      },
+    );
+    expect(result).toBe(false);
+    expect(released).toEqual(["research:bad"]);
+    expect(runs.size).toBe(0);
+  });
+
+  test("a failed research run still finishes the queue item (the ledger owns the failure)", async () => {
+    const { ledger } = memoryLedger();
+    const { queue, finished, released } = memoryQueue();
+    const { transport } = stubTransport({ fail: "web_search" });
+    await offerResearch({
+      queue,
+      key: "research:q3",
+      payload: {
+        objective: "Battery trends",
+        botId: "bot-1",
+        actorId: "actor-1",
+      },
+    });
+    await sweepResearch({
+      queue,
+      ledger,
+      owner: "worker-1",
+      transport,
+      config: { mode: "live" },
+    });
+    expect(finished).toEqual(["research:q3"]);
+    expect(released).toEqual([]);
+  });
+
+  test("a ledger fault releases the queue item for retry and is reported", async () => {
+    const { ledger } = memoryLedger();
+    const { queue, released } = memoryQueue();
+    const errors: unknown[] = [];
+    await offerResearch({
+      queue,
+      key: "research:q4",
+      payload: {
+        objective: "Battery trends",
+        botId: "bot-1",
+        actorId: "actor-1",
+      },
+    });
+    await sweepResearch({
+      queue,
+      ledger,
+      owner: "worker-1",
+      onError: (error) => errors.push(error),
+      runTask: async () => {
+        throw new Error("ledger offline");
+      },
+    });
+    expect(released).toEqual(["research:q4"]);
+    expect(errors).toHaveLength(1);
+  });
+});

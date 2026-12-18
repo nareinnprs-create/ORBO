@@ -14,10 +14,10 @@ const baseEnvironment = {
   BETTER_AUTH_SECRET: "a-long-enough-local-development-auth-secret",
   BETTER_AUTH_URL: "http://localhost:3001",
   INITIAL_ADMIN_EMAILS: "admin@orbo.test",
-  INTELLIGENCE_API_URL: "http://localhost:7100",
-  INTELLIGENCE_GATEWAY_WS_URL: "ws://localhost:7103",
-  INTELLIGENCE_API_KEY: "tenant-api-key",
-  COPILOTKIT_LICENSE_TOKEN: "license-token",
+  ORBO_INTELLIGENCE_API_URL: "http://localhost:7100",
+  ORBO_INTELLIGENCE_GATEWAY_WS_URL: "ws://localhost:7103",
+  ORBO_INTELLIGENCE_API_KEY: "tenant-api-key",
+  ORBO_INTELLIGENCE_LICENSE_TOKEN: "license-token",
   ORBO_MANAGED_AGENT_AG_UI_URL: " http://localhost:4200/ag-ui ",
   ORBO_MANAGED_AGENT_TOKEN: "managed-agent-token-0123456789",
 };
@@ -87,9 +87,10 @@ describe("deployment configuration", () => {
     const config = loadConfig({
       DATABASE_URL: baseEnvironment.DATABASE_URL,
       KEY_ENCRYPTION_KEY: baseEnvironment.KEY_ENCRYPTION_KEY,
-      INTELLIGENCE_API_URL: baseEnvironment.INTELLIGENCE_API_URL,
-      INTELLIGENCE_GATEWAY_WS_URL: baseEnvironment.INTELLIGENCE_GATEWAY_WS_URL,
-      INTELLIGENCE_API_KEY: baseEnvironment.INTELLIGENCE_API_KEY,
+      ORBO_INTELLIGENCE_API_URL: baseEnvironment.ORBO_INTELLIGENCE_API_URL,
+      ORBO_INTELLIGENCE_GATEWAY_WS_URL:
+        baseEnvironment.ORBO_INTELLIGENCE_GATEWAY_WS_URL,
+      ORBO_INTELLIGENCE_API_KEY: baseEnvironment.ORBO_INTELLIGENCE_API_KEY,
       ORBO_MANAGED_AGENT_AG_UI_URL:
         baseEnvironment.ORBO_MANAGED_AGENT_AG_UI_URL,
       ORBO_MANAGED_AGENT_TOKEN: baseEnvironment.ORBO_MANAGED_AGENT_TOKEN,
@@ -105,9 +106,9 @@ describe("deployment configuration", () => {
   // rather than a degraded capability. Named individually because a deployment that sets three of
   // four is the likeliest real mistake, and the message has to say which one is missing.
   test.each([
-    "INTELLIGENCE_API_URL",
-    "INTELLIGENCE_GATEWAY_WS_URL",
-    "INTELLIGENCE_API_KEY",
+    "ORBO_INTELLIGENCE_API_URL",
+    "ORBO_INTELLIGENCE_GATEWAY_WS_URL",
+    "ORBO_INTELLIGENCE_API_KEY",
   ])("refuses to start when %s is missing", (name) => {
     const environment: Record<string, string | undefined> = {
       ...baseEnvironment,
@@ -119,11 +120,11 @@ describe("deployment configuration", () => {
     );
   });
 
-  test("starts without COPILOTKIT_LICENSE_TOKEN, because managed Intelligence no longer issues one", () => {
+  test("starts without ORBO_INTELLIGENCE_LICENSE_TOKEN, because managed Intelligence no longer issues one", () => {
     const environment: Record<string, string | undefined> = {
       ...baseEnvironment,
     };
-    delete environment.COPILOTKIT_LICENSE_TOKEN;
+    delete environment.ORBO_INTELLIGENCE_LICENSE_TOKEN;
 
     const config = loadConfig(environment);
 
@@ -132,14 +133,14 @@ describe("deployment configuration", () => {
     }
     expect(config.runtime.intelligence.licenseToken).toBeUndefined();
     expect(config.runtime.intelligence.apiKey).toBe(
-      baseEnvironment.INTELLIGENCE_API_KEY,
+      baseEnvironment.ORBO_INTELLIGENCE_API_KEY,
     );
   });
 
   test("still forwards a licence token when a deployment sets one", () => {
     const config = loadConfig({
       ...baseEnvironment,
-      COPILOTKIT_LICENSE_TOKEN: "self-hosted-licence",
+      ORBO_INTELLIGENCE_LICENSE_TOKEN: "self-hosted-licence",
     });
 
     if (config.runtime.mode !== "intelligence") {

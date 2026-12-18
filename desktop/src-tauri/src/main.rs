@@ -231,7 +231,7 @@ struct SavedModelSessions {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SavedConfiguration {
-    intelligence_api_key: Option<bool>,
+    ORBO_INTELLIGENCE_API_KEY: Option<bool>,
     model_api_keys: SavedModelApiKeys,
     model_sessions: SavedModelSessions,
     model: Option<orbo_desktop_lib::saved_intent::ModelIntent>,
@@ -1000,7 +1000,7 @@ fn intelligence_key_for_start(
     mut resolve: impl FnMut(&Path, &str) -> Result<String, Problem>,
 ) -> Result<String, Problem> {
     let key = if given.trim().is_empty() {
-        resolve(root, "INTELLIGENCE_API_KEY").map_err(|problem| {
+        resolve(root, "ORBO_INTELLIGENCE_API_KEY").map_err(|problem| {
             problem.connection(orbo_desktop_lib::problem::Connection::Intelligence)
         })?
     } else {
@@ -1018,13 +1018,13 @@ fn seed_learning_default(
     settings: &mut std::collections::BTreeMap<String, String>,
     proof: Option<&orbo_desktop_lib::intelligence::ProvisionedConnection>,
 ) -> Result<(), Problem> {
-    const TARGET: &str = "CPK_INTELLIGENCE_LEARNING_CONTAINER_ID";
+    const TARGET: &str = "ORBO_LEARNING_CONTAINER_ID";
     let Some(proof) = proof else {
         return Ok(());
     };
-    if settings.get("INTELLIGENCE_API_KEY") != Some(&proof.api_key)
+    if settings.get("ORBO_INTELLIGENCE_API_KEY") != Some(&proof.api_key)
         || settings
-            .get("INTELLIGENCE_API_URL")
+            .get("ORBO_INTELLIGENCE_API_URL")
             .map(|api| api.trim_end_matches('/'))
             != Some(proof.api_url.trim_end_matches('/'))
         || settings.contains_key(TARGET)
@@ -2891,9 +2891,9 @@ fn already_configured_for_root(root: String) -> AlreadyConfigured {
     let mut values = orbo_desktop_lib::vault::already_given_file_only(
         &env_file,
         &[
-            "INTELLIGENCE_API_KEY",
-            "INTELLIGENCE_API_URL",
-            "INTELLIGENCE_GATEWAY_WS_URL",
+            "ORBO_INTELLIGENCE_API_KEY",
+            "ORBO_INTELLIGENCE_API_URL",
+            "ORBO_INTELLIGENCE_GATEWAY_WS_URL",
             "ORBO_ORGANIZATION_AUTH_URL",
             /*
              * The model credentials too, so the wizard never asks twice for one of these either.
@@ -2923,9 +2923,9 @@ fn already_configured_for_root(root: String) -> AlreadyConfigured {
         installation: preparation::installation(&root),
         auto_start: true,
         saved: SavedConfiguration {
-            intelligence_api_key: hint(
+            ORBO_INTELLIGENCE_API_KEY: hint(
                 Category::Intelligence,
-                values.contains_key("INTELLIGENCE_API_KEY"),
+                values.contains_key("ORBO_INTELLIGENCE_API_KEY"),
             ),
             model_api_keys: SavedModelApiKeys {
                 openai: hint(
@@ -4033,29 +4033,29 @@ mod tests {
             ("https://other.example", "runtime-key", Some(""), true, None),
             ("https://api.intelligence.example", "other-key", Some(""), true, None),
             ("https://api.intelligence.example", "runtime-key", Some(""), false, None),
-            ("https://api.intelligence.example", "runtime-key", Some("CPK_INTELLIGENCE_LEARNING_CONTAINER_ID=custom\nCPK_INTELLIGENCE_SKILLS_REVISION=7\n"), true, Some("custom")),
-            ("https://api.intelligence.example", "runtime-key", Some("export \tCPK_INTELLIGENCE_LEARNING_CONTAINER_ID = custom\n"), true, Some("custom")),
+            ("https://api.intelligence.example", "runtime-key", Some("ORBO_LEARNING_CONTAINER_ID=custom\nORBO_LEARNING_SKILLS_REVISION=7\n"), true, Some("custom")),
+            ("https://api.intelligence.example", "runtime-key", Some("export \tORBO_LEARNING_CONTAINER_ID = custom\n"), true, Some("custom")),
         ] {
             if let Some(existing) = existing {
                 std::fs::write(root.join(".env"), existing).unwrap();
             }
             let mut settings = BTreeMap::from([
-                ("INTELLIGENCE_API_URL".into(), api.into()),
-                ("INTELLIGENCE_API_KEY".into(), key.into()),
+                ("ORBO_INTELLIGENCE_API_URL".into(), api.into()),
+                ("ORBO_INTELLIGENCE_API_KEY".into(), key.into()),
             ]);
             seed_learning_default(&root, &mut settings, verified.then_some(&proof)).unwrap();
             orbo_env::write(&root.join(".env"), &settings, &BTreeMap::new()).unwrap();
-            let read = orbo_env::read_already_set(&root.join(".env"), &["CPK_INTELLIGENCE_LEARNING_CONTAINER_ID", "CPK_INTELLIGENCE_SKILLS_REVISION"]).unwrap();
+            let read = orbo_env::read_already_set(&root.join(".env"), &["ORBO_LEARNING_CONTAINER_ID", "ORBO_LEARNING_SKILLS_REVISION"]).unwrap();
             if let Some(exported) = existing.filter(|text| text.starts_with("export")) {
                 // The shared setup reader does not parse export syntax; the file must keep the
                 // custom assignment with no bare assignment appended to override it.
-                assert!(!read.contains_key("CPK_INTELLIGENCE_LEARNING_CONTAINER_ID"));
+                assert!(!read.contains_key("ORBO_LEARNING_CONTAINER_ID"));
                 assert!(std::fs::read_to_string(root.join(".env")).unwrap().contains(exported));
                 continue;
             }
-            assert_eq!(read.get("CPK_INTELLIGENCE_LEARNING_CONTAINER_ID").map(String::as_str), expected);
+            assert_eq!(read.get("ORBO_LEARNING_CONTAINER_ID").map(String::as_str), expected);
             if expected == Some("custom") {
-                assert_eq!(read.get("CPK_INTELLIGENCE_SKILLS_REVISION").map(String::as_str), Some("7"));
+                assert_eq!(read.get("ORBO_LEARNING_SKILLS_REVISION").map(String::as_str), Some("7"));
             }
         }
         std::fs::remove_dir_all(root).unwrap();
@@ -4503,7 +4503,7 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(
             root.join(".env"),
-            "INTELLIGENCE_API_URL=https://synthetic.example\n",
+            "ORBO_INTELLIGENCE_API_URL=https://synthetic.example\n",
         )
         .unwrap();
         for metadata in [
@@ -4517,10 +4517,10 @@ mod tests {
             if let Some(metadata) = metadata {
                 std::fs::write(root.join(orbo_desktop_lib::saved_intent::FILE), metadata).unwrap();
             }
-            for legacy in ["", "INTELLIGENCE_API_KEY=synthetic-cpk\nOPENAI_API_KEY=synthetic-openai\nANTHROPIC_API_KEY=synthetic-anthropic\nCLAUDE_CODE_OAUTH_TOKEN=synthetic-claude\n"] {
-                std::fs::write(root.join(".env"), format!("INTELLIGENCE_API_URL=https://synthetic.example\n{legacy}")).unwrap();
+            for legacy in ["", "ORBO_INTELLIGENCE_API_KEY=synthetic-cpk\nOPENAI_API_KEY=synthetic-openai\nANTHROPIC_API_KEY=synthetic-anthropic\nCLAUDE_CODE_OAUTH_TOKEN=synthetic-claude\n"] {
+                std::fs::write(root.join(".env"), format!("ORBO_INTELLIGENCE_API_URL=https://synthetic.example\n{legacy}")).unwrap();
                 let configured = already_configured_for_root(root.to_string_lossy().into_owned());
-                assert_eq!(configured.values["INTELLIGENCE_API_URL"], "https://synthetic.example");
+                assert_eq!(configured.values["ORBO_INTELLIGENCE_API_URL"], "https://synthetic.example");
                 assert!(!configured.values.contains_key("CLAUDE_CODE_OAUTH_TOKEN"));
             }
         }
@@ -4663,7 +4663,7 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(
             root.join(".env"),
-            "INTELLIGENCE_API_URL=https://trim.example.test\n",
+            "ORBO_INTELLIGENCE_API_URL=https://trim.example.test\n",
         )
         .unwrap();
         let typed = format!(" \n{}\t ", root.display());
@@ -4671,7 +4671,7 @@ mod tests {
         let normal = already_configured_for_root(root.to_string_lossy().into_owned());
         assert_eq!(configured.values, normal.values);
         assert_eq!(
-            configured.values.get("INTELLIGENCE_API_URL"),
+            configured.values.get("ORBO_INTELLIGENCE_API_URL"),
             Some(&"https://trim.example.test".to_string())
         );
         std::fs::remove_dir_all(root).unwrap();
@@ -4683,7 +4683,7 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(
             root.join(".env"),
-            "INTELLIGENCE_API_KEY=file-cpk\nOPENAI_API_KEY=file-openai\nOPENAI_BASE_URL=https://models.example/v1\n",
+            "ORBO_INTELLIGENCE_API_KEY=file-cpk\nOPENAI_API_KEY=file-openai\nOPENAI_BASE_URL=https://models.example/v1\n",
         )
         .unwrap();
         std::fs::create_dir_all(root.join(".langchain")).unwrap();
@@ -4696,14 +4696,14 @@ mod tests {
         let configured = already_configured_for_root(root.to_string_lossy().into_owned());
 
         assert_eq!(
-            configured.values.get("INTELLIGENCE_API_KEY"),
+            configured.values.get("ORBO_INTELLIGENCE_API_KEY"),
             Some(&"file-cpk".to_string())
         );
         assert_eq!(
             configured.values.get("OPENAI_API_KEY"),
             Some(&"file-openai".to_string())
         );
-        assert_eq!(configured.saved.intelligence_api_key, Some(true));
+        assert_eq!(configured.saved.ORBO_INTELLIGENCE_API_KEY, Some(true));
         assert_eq!(configured.saved.model_api_keys.openai, Some(true));
         assert_eq!(configured.saved.model_sessions.openai, Some(true));
         assert_eq!(configured.saved.model_sessions.anthropic, None);
@@ -4774,7 +4774,7 @@ mod tests {
                 std::fs::write(root.join(orbo_desktop_lib::saved_intent::FILE), input).unwrap();
             }
             let unknown = already_configured_for_root(root.to_string_lossy().into_owned());
-            assert_eq!(unknown.saved.intelligence_api_key, None);
+            assert_eq!(unknown.saved.ORBO_INTELLIGENCE_API_KEY, None);
             assert_eq!(unknown.saved.model_sessions.anthropic, None);
         }
         std::fs::write(
@@ -4783,7 +4783,7 @@ mod tests {
         )
         .unwrap();
         let recorded = already_configured_for_root(root.to_string_lossy().into_owned());
-        assert_eq!(recorded.saved.intelligence_api_key, Some(true));
+        assert_eq!(recorded.saved.ORBO_INTELLIGENCE_API_KEY, Some(true));
         assert_eq!(recorded.saved.model_sessions.anthropic, Some(true));
         assert_eq!(recorded.saved.model_api_keys.anthropic, None);
         assert_eq!(recorded.saved.model_sessions.openai, None);
@@ -4846,7 +4846,7 @@ mod tests {
         }
         for denied in [false, true] {
             let result = intelligence_key_for_start(&root, String::new(), |_, key| {
-                assert_eq!(key, "INTELLIGENCE_API_KEY");
+                assert_eq!(key, "ORBO_INTELLIGENCE_API_KEY");
                 if denied {
                     Err(Problem::plain("synthetic access denied"))
                 } else {

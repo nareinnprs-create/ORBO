@@ -215,13 +215,53 @@ export default function BotScreen() {
       <Section title="Customize">
         {[
           {
+            label: "Setup",
+            go: () =>
+              router.push({ pathname: "/bot-setup", params: { botId } }),
+          },
+          {
+            label: "Sharing",
+            go: () =>
+              router.push({ pathname: "/bot-sharing", params: { botId } }),
+          },
+          {
+            label: "Responsibilities",
+            go: () =>
+              router.push({
+                pathname: "/bot-responsibilities",
+                params: { botId },
+              }),
+          },
+          {
+            label: "Reaching you",
+            go: () =>
+              router.push({ pathname: "/bot-reach", params: { botId } }),
+          },
+          {
+            label: "Memory",
+            go: () =>
+              router.push({ pathname: "/bot-memory", params: { botId } }),
+          },
+          {
+            label: "Approval rules",
+            go: () =>
+              router.push({ pathname: "/bot-approvals", params: { botId } }),
+          },
+          {
             label: "Plugins",
             go: () => router.push({ pathname: "/plugins", params: { botId } }),
           },
-          { label: "Memory", go: () => router.push("/memory") },
+          {
+            label: "Reverse engineering",
+            go: () => router.push({ pathname: "/bot-rea", params: { botId } }),
+          },
           {
             label: "Custom rules",
             go: () => router.push({ pathname: "/rules", params: { botId } }),
+          },
+          {
+            label: "All routines",
+            go: () => router.push("/routines"),
           },
         ].map((item) => (
           <Pressable

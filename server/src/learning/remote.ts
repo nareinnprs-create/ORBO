@@ -14,7 +14,10 @@ import type { AcquireLearnedSkills, LearnedSkillInvocation } from "./runtime";
 
 const CATALOG_ID = "orbo:learned-skills";
 const CATALOG_CONTEXT = "ORBO learned skills";
+// Current + legacy names (Wave 3 rename to orbo_*; legacy kept as a dual-accept window).
 const RESERVED_TOOLS = new Set([
+  "orbo_load_skill",
+  "orbo_read_skill_file",
   "copilotkit_load_skill",
   "copilotkit_read_skill_file",
 ]);

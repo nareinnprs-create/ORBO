@@ -29,33 +29,47 @@ work here is UI-only, no server changes are expected.
 
 ## Gaps — web surfaces with no mobile screen
 
-- [ ] **Bot tabs.** Web `bots.$agentId.*` has 9 tabs (index, setup, sharing,
+- [x] **Bot tabs.** Web `bots.$agentId.*` has 9 tabs (index, setup, sharing,
       responsibilities, reach, memory, approvals, routines, REA); mobile bot
       detail covers lifecycle + routines + plugin grants only. Missing:
       setup wizard, sharing, responsibilities, reach, bot memory tab, bot
       approvals tab, REA tool picker/evidence gallery (4143fb2).
-- [ ] **Chat creation.** No mobile `channel/new` / `group/new`; no member
-      picking, no channel settings.
-- [ ] **Skills page.** `/skills` browse/manage has no mobile equivalent
-      (mobile sees skills only inside the grants flow).
-- [ ] **Standalone routines page.** `/routines` (cross-bot list) missing;
-      mobile reaches routines only per-bot.
-- [ ] **Responsibilities + reachability.** `/responsibilities`,
-      `/reachability` — no mobile screen.
-- [ ] **Team bots.** `/team-bots` (create/assign team agents) missing.
-- [ ] **Onboarding.** `/onboarding` — mobile has no first-run flow (auth exists
-      via `@better-auth/expo`, but no guided setup).
-- [ ] **Sign-in request approval.** `/sign-in/$requestId` — verify the Expo
-      flow handles the same device-approval path the web route does.
-- [ ] **Settings.** All 6 web settings screens absent: index, approvals,
+      Mobile: `mobile/app/bot-*.tsx` (setup, sharing, responsibilities, reach,
+      memory, approvals, rea), linked from `bot.tsx`.
+- [x] **Chat creation.** No mobile `channel/new` / `group/new`; no member
+      picking, no channel settings. Mobile: `mobile/app/new.tsx` (channel or
+      group member picking), `mobile/app/group.tsx` (shared transcript, people),
+      settings toggle in `conversation.tsx`.
+- [x] **Skills page.** `/skills` browse/manage has no mobile equivalent
+      (mobile sees skills only inside the grants flow). Mobile: `skills.tsx`.
+- [x] **Standalone routines page.** `/routines` (cross-bot list) missing;
+      mobile reaches routines only per-bot. Mobile: `routines.tsx`.
+- [x] **Responsibilities + reachability.** `/responsibilities`,
+      `/reachability` — no mobile screen. Web redirects `/responsibilities`
+      and `/reachability` to per-Bot pages; mobile has `bot-responsibilities.tsx`
+      and `bot-reach.tsx`, reachable from `bot.tsx`.
+- [x] **Team bots.** `/team-bots` (create/assign team agents) missing. Web
+      redirects `/team-bots` to `/bots`; mobile has `team-bots.tsx` plus
+      publish/assign on `bot-sharing.tsx`.
+- [x] **Onboarding.** `/onboarding` — mobile has no first-run flow (auth exists
+      via `@better-auth/expo`, but no guided setup). Mobile: `onboarding.tsx`,
+      gated from `index.tsx` via `/api/me`.
+- [x] **Sign-in request approval.** `/sign-in/$requestId` — verify the Expo
+      flow handles the same device-approval path the web route does. Mobile:
+      `sign-in.tsx` (`/api/sign-in-requests/:id` submit, use-saved, take-over,
+      finish, cancel), surfaced from `approvals.tsx` and `orbo://sign-in`.
+- [x] **Settings.** All 6 web settings screens absent: index, approvals,
       notifications, memory, passwords, connected-accounts (mobile exposes
-      approvals rules separately, but no personal settings surface).
+      approvals rules separately, but no personal settings surface). Mobile:
+      `settings/index.tsx`, `approvals.tsx`, `notifications.tsx`, `memory.tsx`,
+      `passwords.tsx`, `connected-accounts.tsx`, `connected-account.tsx`.
 - [ ] **Admin.** The whole `_authed/admin/*` group (~17 routes): people, audit,
       credentials, computers, boundaries, learning, identity-providers,
       enterprise, playground, plugins admin, skills admin, components. Decision
       needed: is admin a mobile target at all, or web-only by design?
-- [ ] **Manager dashboard.** `_app/manager.tsx` (new, untracked WIP) — not on
-      mobile.
+      **Decision: skipped — web-only by design for now.**
+- [x] **Manager dashboard.** `_app/manager.tsx` (new, untracked WIP) — not on
+      mobile. Mobile: `manager.tsx`.
 - [ ] **Platform behavior gaps** — attachments, dictation, voice call,
       clipboard, webview browser console: tracked as F1–F4, F8, F12 in
       05-mobile-web-parity.md; not restated here.

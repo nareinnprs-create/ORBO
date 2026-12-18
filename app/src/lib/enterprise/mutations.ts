@@ -5,6 +5,7 @@ import {
   type EgressRule,
   type EnterpriseSettings,
   enterpriseKeys,
+  type ModelGatewayProbe,
   type NetworkMode,
 } from "./queries";
 
@@ -87,6 +88,18 @@ export function removeNetworkPolicyMutationOptions(queryClient: QueryClient) {
       );
     },
     onSuccess: () => invalidateEnterprise(queryClient),
+  });
+}
+
+export function checkModelGatewayMutationOptions() {
+  return mutationOptions({
+    mutationFn: async (): Promise<ModelGatewayProbe> =>
+      (
+        await client("/api/admin/enterprise/model-gateway/check", {
+          method: "POST",
+          fallback: "Could not check the model gateway",
+        })
+      ).json(),
   });
 }
 

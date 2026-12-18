@@ -39,7 +39,7 @@ async function fixture(extra = "") {
   const envPath = join(directory, ".env");
   await writeFile(
     envPath,
-    `INTELLIGENCE_API_URL=https://api.intelligence.copilotkit.ai\nINTELLIGENCE_API_KEY=\n# Keep my other configuration\nOPENAI_API_KEY=synthetic-model\n${extra}`,
+    `ORBO_INTELLIGENCE_API_URL=https://api.intelligence.copilotkit.ai\nORBO_INTELLIGENCE_API_KEY=\n# Keep my other configuration\nOPENAI_API_KEY=synthetic-model\n${extra}`,
   );
   const calls: string[][] = [];
   const runCli = async (args: string[]) => {
@@ -47,7 +47,7 @@ async function fixture(extra = "") {
     if (args[0] === "project") {
       await writeFile(
         envPath,
-        `${await readFile(envPath, "utf8")}\nCPK_INTELLIGENCE_API_KEY=${key}\n`,
+        `${await readFile(envPath, "utf8")}\nCPK_ORBO_INTELLIGENCE_API_KEY=${key}\n`,
       );
       return {
         exitCode: 0,
@@ -95,8 +95,8 @@ test("fresh managed setup creates and verifies the selected project's container 
   const content = await readFile(f.envPath, "utf8");
   expect(content).toContain("# Keep my other configuration");
   expect(parseEnv(content)).toMatchObject({
-    INTELLIGENCE_API_KEY: key,
-    CPK_INTELLIGENCE_LEARNING_CONTAINER_ID: "orbo",
+    ORBO_INTELLIGENCE_API_KEY: key,
+    ORBO_LEARNING_CONTAINER_ID: "orbo",
     OPENAI_API_KEY: "synthetic-model",
   });
   const saved = content;
@@ -117,16 +117,13 @@ test("reuses an existing verified container without creating or editing it", asy
         : { exitCode: 0, stdout: JSON.stringify(container("get")) },
   });
   expect(
-    parseEnv(await readFile(f.envPath, "utf8"))
-      .CPK_INTELLIGENCE_LEARNING_CONTAINER_ID,
+    parseEnv(await readFile(f.envPath, "utf8")).ORBO_LEARNING_CONTAINER_ID,
   ).toBe("orbo");
   expect(f.calls).toHaveLength(1);
 });
 
 test("custom configured targets are preserved before any CLI operation", async () => {
-  const f = await fixture(
-    "CPK_INTELLIGENCE_LEARNING_CONTAINER_ID=custom-work\n",
-  );
+  const f = await fixture("ORBO_LEARNING_CONTAINER_ID=custom-work\n");
   const before = await readFile(f.envPath, "utf8");
   expect(await setupLearning({ ...f.options, runCli: f.runCli })).toBe(
     "preserved",
@@ -136,7 +133,7 @@ test("custom configured targets are preserved before any CLI operation", async (
 });
 
 test("manually supplied keys are never overwritten or used to guess a project", async () => {
-  const f = await fixture("INTELLIGENCE_API_KEY=cpk-manual-key\n");
+  const f = await fixture("ORBO_INTELLIGENCE_API_KEY=cpk-manual-key\n");
   const before = await readFile(f.envPath, "utf8");
   await expect(
     setupLearning({ ...f.options, runCli: f.runCli }),
@@ -150,7 +147,7 @@ test("exported runtime keys also prevent CLI project selection", async () => {
   await expect(
     setupLearning({
       ...f.options,
-      environment: { INTELLIGENCE_API_KEY: "cpk-exported-key" },
+      environment: { ORBO_INTELLIGENCE_API_KEY: "cpk-exported-key" },
       runCli: f.runCli,
     }),
   ).rejects.toThrow("already configured");
@@ -158,7 +155,9 @@ test("exported runtime keys also prevent CLI project selection", async () => {
 });
 
 test("fresh self-hosted endpoints use browser setup and save its verified connection", async () => {
-  const f = await fixture("INTELLIGENCE_API_URL=https://customer.example\n");
+  const f = await fixture(
+    "ORBO_INTELLIGENCE_API_URL=https://customer.example\n",
+  );
   expect(
     await setupLearning({
       ...f.options,
@@ -171,15 +170,17 @@ test("fresh self-hosted endpoints use browser setup and save its verified connec
     }),
   ).toBe("configured");
   expect(parseEnv(await readFile(f.envPath, "utf8"))).toMatchObject({
-    INTELLIGENCE_API_URL: "https://customer.example",
-    INTELLIGENCE_API_KEY: key,
-    CPK_INTELLIGENCE_LEARNING_CONTAINER_ID: "orbo",
+    ORBO_INTELLIGENCE_API_URL: "https://customer.example",
+    ORBO_INTELLIGENCE_API_KEY: key,
+    ORBO_LEARNING_CONTAINER_ID: "orbo",
   });
   expect(f.calls).toHaveLength(0);
 });
 
 test("self-hosted setup failure or concurrent env edits do not save credentials", async () => {
-  const f = await fixture("INTELLIGENCE_API_URL=https://customer.example\n");
+  const f = await fixture(
+    "ORBO_INTELLIGENCE_API_URL=https://customer.example\n",
+  );
   const original = await readFile(f.envPath, "utf8");
   await expect(
     setupLearning({
@@ -199,13 +200,15 @@ test("self-hosted setup failure or concurrent env edits do not save credentials"
       },
     }),
   ).rejects.toThrow("configuration changed");
-  expect(parseEnv(await readFile(f.envPath, "utf8")).INTELLIGENCE_API_KEY).toBe(
-    "",
-  );
+  expect(
+    parseEnv(await readFile(f.envPath, "utf8")).ORBO_INTELLIGENCE_API_KEY,
+  ).toBe("");
 });
 
 test("a partial key provision cannot reuse a stale CLI key or create a container", async () => {
-  const f = await fixture("CPK_INTELLIGENCE_API_KEY=cpk-old-project-key\n");
+  const f = await fixture(
+    "CPK_ORBO_INTELLIGENCE_API_KEY=cpk-old-project-key\n",
+  );
   const before = await readFile(f.envPath, "utf8");
   await expect(
     setupLearning({
@@ -239,8 +242,8 @@ test("wrong-project or failed container results leave ORBO unassigned", async ()
       }),
     ).rejects.toThrow("could not be verified");
     const values = parseEnv(await readFile(f.envPath, "utf8"));
-    expect(values.CPK_INTELLIGENCE_LEARNING_CONTAINER_ID).toBeUndefined();
-    expect(values.INTELLIGENCE_API_KEY).toBe("");
+    expect(values.ORBO_LEARNING_CONTAINER_ID).toBeUndefined();
+    expect(values.ORBO_INTELLIGENCE_API_KEY).toBe("");
   }
 });
 

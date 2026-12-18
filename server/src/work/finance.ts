@@ -7,13 +7,20 @@
  * is `analyzeSpending` below — a faithful port of OpenMuse's `engine/finance.ts`
  * (F-01) — so the numbers stay cents-exact and the CSV grammar stays strict.
  *
- * WHAT THIS IS NOT. No savings-goal action — that is slice 2, a `responsibilities`
- * row with the two fixed milestones (F-09). No UI: no import screen, no summary
- * card (F-07), no delegate sheet (F-08). No network, no currency conversion:
- * positive amounts are expenses and negative amounts are income, in the source
- * currency.
+ * WHAT THIS IS NOT. No network, no currency conversion: positive amounts are
+ * expenses and negative amounts are income, in the source currency. The
+ * savings-goal action is slice 2 (F-09): a `responsibilities` row in the
+ * `Finances` category with two fixed milestones, created through the existing
+ * goals model rather than a second store.
  */
+import { desc, eq } from "drizzle-orm";
 import { z } from "zod";
+import type { Database } from "../db/client";
+import { responsibilities } from "../db/schema/responsibilities";
+import type {
+  ResponsibilityMilestone,
+  ResponsibilityStore,
+} from "../responsibilities/types";
 import type { Task, TaskLedger, TaskReceipt, TaskRun } from "./tasks";
 
 /** The Work task kind value, a literal port of OpenMuse's `AgentTask.kind` (F-03). */
@@ -254,4 +261,110 @@ export async function runFinanceTask(options: {
     });
     return { task, run: finished, receipt, report: null, offered };
   }
+}
+
+/* -------------------------------------------------------------------------- */
+/* Slice 2: the savings-goal action (F-09)                                    */
+/* -------------------------------------------------------------------------- */
+
+/** The goals category a savings goal is filed under. */
+export const SAVINGS_GOAL_CATEGORY = "Finances" as const;
+
+/** The two fixed milestones OpenMuse creates with a savings goal (F-09). */
+export const SAVINGS_GOAL_MILESTONES = [
+  { id: "choose-savings-target", title: "Choose a savings target" },
+  { id: "review-spending-weekly", title: "Review spending each week" },
+] as const satisfies readonly { id: string; title: string }[];
+
+export function savingsGoalMilestones(): ResponsibilityMilestone[] {
+  return SAVINGS_GOAL_MILESTONES.map((milestone) => ({
+    ...milestone,
+    done: false,
+  }));
+}
+
+/**
+ * The goal wording a savings-goal action files under (F-09): `Inspired by
+ * <summary>` — the import's one-line summary, never its CSV — with the two
+ * fixed milestones. Category is the goals model's own label, carried in the
+ * instruction so one model serves every category.
+ */
+export function savingsGoalInput(options: {
+  agentId: string;
+  channelId: string;
+  /** What the goal was inspired by: the import's summary line, never its CSV. */
+  source: string;
+  title?: string;
+}) {
+  const source = options.source.trim();
+  const title = options.title?.trim() || "Savings goal";
+  return {
+    agentId: options.agentId,
+    channelId: options.channelId,
+    title: `${SAVINGS_GOAL_CATEGORY}: ${title}`.slice(0, 160),
+    instruction:
+      `Category: ${SAVINGS_GOAL_CATEGORY}. Inspired by ${source}`.slice(
+        0,
+        6000,
+      ),
+    successCriteria:
+      "A savings target is chosen and spending is reviewed each week.",
+    subscriptions: [],
+    milestones: savingsGoalMilestones(),
+  };
+}
+
+/**
+ * Create the savings goal through the existing goals model: one
+ * `responsibilities` row in the `Finances` category, with the two fixed
+ * milestones. Only the store's create is used, so ownership, target validation
+ * and the refusal rules stay in one place.
+ */
+export async function createSavingsGoal(options: {
+  store: Pick<ResponsibilityStore, "create">;
+  ownerUserId: string;
+  agentId: string;
+  channelId: string;
+  source: string;
+  title?: string;
+}) {
+  return options.store.create(
+    options.ownerUserId,
+    savingsGoalInput({
+      agentId: options.agentId,
+      channelId: options.channelId,
+      source: options.source,
+      title: options.title,
+    }),
+  );
+}
+
+/** Whether a goal row is one of the savings goals a spending import files. */
+export function isSavingsGoal(
+  row: Pick<typeof responsibilities.$inferSelect, "milestones">,
+): boolean {
+  return (
+    row.milestones.length === SAVINGS_GOAL_MILESTONES.length &&
+    row.milestones.every(
+      (milestone, index) => milestone.id === SAVINGS_GOAL_MILESTONES[index]?.id,
+    )
+  );
+}
+
+/**
+ * The goal rows a person created from a spending import, newest first. The
+ * list is the goals model's, never a second table; only the filter lives here
+ * beside the writer that stamps the fixed milestones.
+ */
+export async function listSavingsGoals(
+  database: Database,
+  ownerUserId: string,
+): Promise<(typeof responsibilities.$inferSelect)[]> {
+  const rows = await database
+    .select()
+    .from(responsibilities)
+    .where(eq(responsibilities.ownerUserId, ownerUserId))
+    .orderBy(desc(responsibilities.updatedAt))
+    .limit(100);
+  return rows.filter(isSavingsGoal);
 }

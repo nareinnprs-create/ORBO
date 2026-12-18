@@ -122,6 +122,22 @@ export function createProactiveEngine(deps: ProactiveEngineDeps) {
   const now = deps.now ?? (() => new Date());
   /** Which setting a run belongs to, for the run's own tools. Local: the turn runs in this process. */
   const running = new Map<string, ProactiveSetting>();
+  /**
+   * In-process abort handles for runs draining right now. A stop request aborts the turn's
+   * signal and removes any run still waiting in the queue under the same setting; the queue
+   * itself has no delete, so cancelling a *queued* run is the sweep skipping its key.
+   */
+  const inFlight = new Map<string, AbortController>();
+  const cancelled = new Set<string>();
+  const stopKey = (settingId: string) => `proactive-stop:${settingId}`;
+  async function markStopped(settingId: string, reason: string) {
+    cancelled.add(settingId);
+    await deps.queue.offer({
+      kind: PROACTIVE_RUN_KIND,
+      key: stopKey(settingId),
+      payload: { settingId, reason },
+    });
+  }
 
   async function serverFor(ref: string) {
     const servers = await deps.catalogue.listServers();
@@ -354,15 +370,32 @@ export function createProactiveEngine(deps: ProactiveEngineDeps) {
       signal: AbortSignal,
     ) => Promise<void>,
   ) {
-    const [item] = await deps.queue.claim({
-      kind,
-      owner: deps.owner,
-      leaseMs: RUN_LEASE_MS,
-      limit: 1,
-      maxAttempts: 1,
-    });
-    if (!item) return false;
+    let item: Awaited<ReturnType<WorkQueue["claim"]>>[number] | undefined;
+    // A stop marker can be claimed ahead of a run offered for the same setting: skip
+    // marked runs and keep draining until the queue hands over real work or is empty.
+    for (;;) {
+      [item] = await deps.queue.claim({
+        kind,
+        owner: deps.owner,
+        leaseMs: RUN_LEASE_MS,
+        limit: 1,
+        maxAttempts: 1,
+      });
+      if (!item) return false;
+      const claimedSetting =
+        typeof item.payload.settingId === "string"
+          ? item.payload.settingId
+          : undefined;
+      if (!claimedSetting || !cancelled.has(claimedSetting)) break;
+      await deps.queue.finish({ kind, key: item.key, owner: deps.owner });
+      cancelled.delete(claimedSetting);
+    }
+    const settingId =
+      typeof item.payload.settingId === "string"
+        ? item.payload.settingId
+        : undefined;
     const controller = new AbortController();
+    if (settingId) inFlight.set(settingId, controller);
     const renew = setInterval(() => {
       void deps.queue
         .renew({
@@ -394,6 +427,10 @@ export function createProactiveEngine(deps: ProactiveEngineDeps) {
       throw error;
     } finally {
       clearInterval(renew);
+      if (settingId && inFlight.get(settingId) === controller) {
+        inFlight.delete(settingId);
+        cancelled.delete(settingId);
+      }
     }
     return true;
   }
@@ -508,9 +545,25 @@ export function createProactiveEngine(deps: ProactiveEngineDeps) {
       });
       return started;
     },
+    /**
+     * Stop a Bot's background research for its owner: abort the run draining now, and make
+     * the sweep skip anything still queued for the setting. Also ends the setting's own
+     * scheduling (the owner can turn it back on). Refuses when nothing is in flight.
+     */
+    async stop(ownerUserId: string, settingId: string) {
+      const setting = await deps.store.get(ownerUserId, settingId);
+      const controller = inFlight.get(setting.id);
+      const pending = controller !== undefined || cancelled.has(setting.id);
+      if (!pending)
+        throw new ProactiveRefusedError("Nothing is running for this setting.");
+      await markStopped(setting.id, "Stopped by the owner.");
+      controller?.abort(new Error("Stopped by the owner."));
+      return { stopped: true as const, settingId: setting.id };
+    },
     /** One scheduling pass: offer what is due, then run at most one research turn and one task. */
     async sweep() {
       for (const setting of await deps.store.claimDue()) {
+        if (cancelled.has(setting.id)) continue;
         const runId = crypto.randomUUID();
         await deps.queue.offer({
           kind: PROACTIVE_RUN_KIND,

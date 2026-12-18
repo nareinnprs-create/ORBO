@@ -900,6 +900,7 @@ export async function headlessTurnRefusal(input: {
         allowed: false,
       })
       .catch(() => undefined);
+    // A refused run never reached the model, so no token row is written for it.
     await recordAuditEvent(controls.deps.auditStore, {
       eventType: "model.refused",
       targetType: "agent",

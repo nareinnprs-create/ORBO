@@ -7,11 +7,13 @@
  * answer "what happened". Owner-scoped like every other person-visible row; the legacy
  * owner string becomes `owner_user_id` on import.
  *
- * `task_id` carries no foreign key yet: the unified `tasks` table lands in a later slice, and
- * a reference to a table that does not exist would refuse every alert until it does.
+ * `task_id` references the unified `tasks` table (TD-03/TD-08 step 1), nullable and
+ * `on delete set null` — an alert outlives the task row that caused it. The legacy import
+ * (`src/notifications/import.ts`) only carries a task id the unified ledger knows.
  */
 import { boolean, index, pgTable, text, timestamp } from "drizzle-orm/pg-core";
 import { users } from "./core";
+import { tasks } from "./work";
 
 const createdAt = () =>
   timestamp("created_at", { withTimezone: true }).notNull().defaultNow();
@@ -25,7 +27,9 @@ export const notifications = pgTable(
     ownerUserId: text("owner_user_id")
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
-    taskId: text("task_id"),
+    taskId: text("task_id").references(() => tasks.id, {
+      onDelete: "set null",
+    }),
     title: text("title").notNull(),
     body: text("body").notNull(),
     read: boolean("read").notNull().default(false),

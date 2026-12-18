@@ -6,9 +6,12 @@ import { HTTPException } from "hono/http-exception";
 import type { ErrorHandler } from "hono/types";
 import { MAX_IMAGE_BYTES } from "../../shared/attachments";
 import { MAX_DICTATION_BYTES } from "../../shared/dictation";
+import { AuditExportTooLargeError, exportAuditCsv } from "./admin/audit-export";
 import { enterpriseControls } from "./admin/controls";
 import { createEnterpriseGate } from "./admin/gate";
+import type { GovernanceStore } from "./admin/governance-store";
 import { createEnterpriseAdminRoutes } from "./admin/routes";
+import { createSpendRoutes } from "./admin/spend-routes";
 import {
   authoriseAgentCall,
   parseAgentToolCallInput,
@@ -95,6 +98,10 @@ import {
   createNotificationRoutes,
   type NotificationStore,
 } from "./notifications/routes";
+import type { PdfStore } from "./pages/pdf-store";
+import type { ReviewStore } from "./pages/review-routes";
+import { createCanonicalPageRoutes, createPageRoutes } from "./pages/routes";
+import type { PageStore } from "./pages/store";
 import { parsePageLimit } from "./paging";
 import { createPasswordRoutes, createSignInRoutes } from "./passwords/routes";
 import type { SignInService } from "./passwords/service";
@@ -110,6 +117,7 @@ import {
   PluginRefusedError,
   type PluginStore,
 } from "./plugins/store";
+import { toolFamiliesForBot } from "./plugins/tool-families";
 import { REFUSAL_MARKER, vendorAnswer } from "./plugins/tools";
 import type { ProactiveEngine } from "./proactive/engine";
 import { createProactiveRoutes } from "./proactive/routes";
@@ -138,6 +146,10 @@ import { createHealthRoute } from "./telemetry/health";
 import { createMetricsRegistry, createMetricsRoute } from "./telemetry/metrics";
 import type { PackageStatusReader } from "./tenant-package";
 import {
+  createTurnFeedbackRoutes,
+  type TurnFeedbackStore,
+} from "./turns/feedback-routes";
+import {
   INSTRUCTIONS_LIMIT,
   InstructionsTooLongError,
   type UserInstructionsStore,
@@ -147,6 +159,14 @@ import { userPreferencesRoutes } from "./user-preferences-routes";
 import { createVoiceProvider } from "./voice/provider";
 import { createVoiceRoutes } from "./voice/routes";
 import type { VoiceSessionServices } from "./voice/session-routes";
+import {
+  createFinanceRoutes,
+  type FinanceRouteDeps,
+} from "./work/finance-routes";
+import {
+  createResearchRoutes,
+  type ResearchRoutesDeps,
+} from "./work/research-routes";
 
 /**
  * How much of a multipart body is boundary, headers and other fields rather than file.
@@ -523,6 +543,17 @@ export function createApp(
     lifecycle?: BotLifecycleServices;
     /** What happened, newest first: a person's own notification inbox. See notifications/routes.ts. */
     notifications?: NotificationStore;
+    /** The two thumbs under a finished answer. See turns/feedback-routes.ts. */
+    turnFeedback?: TurnFeedbackStore;
+    /** CSV import, spending summary and savings-goal action. See work/finance-routes.ts. */
+    finance?: FinanceRouteDeps;
+    /** Research requests as Work (WS-04). See work/research-routes.ts. */
+    research?: Omit<ResearchRoutesDeps, "requireUser">;
+    /** Spaces/Pages/PDFs (08 §7). Absent leaves the /api/spaces and /api/pages routes unmounted. */
+    pages?: {
+      pages: PageStore & ReviewStore;
+      pdf?: PdfStore;
+    };
   },
   /**
    * A client of the deployment's database, for the /health ping.
@@ -535,6 +566,12 @@ export function createApp(
    * in-memory client only when the callers hold no reference.
    */
   healthDatabase?: Database,
+  /**
+   * Wave 4 admin data: roster, policy acceptance, DSR records, usage metering and model prices.
+   * Appended last for the positional reason above. Absent leaves the governance routes and
+   * policy-acceptance endpoints answering 503 rather than pretending there is nothing there.
+   */
+  governanceStore?: GovernanceStore,
 ) {
   const app = new Hono<{ Variables: AppVariables }>();
   mountDesktopConnectionFailure(app, desktopHostToken);
@@ -758,7 +795,10 @@ export function createApp(
   // Enterprise controls: capability switches and the model allowlist in front of the routes they
   // govern, the admin screen's API, and the SCIM verbs the GET/POST auth handler above does not take.
   app.use("/api/*", createEnterpriseGate(requireUser));
-  app.route("/api/admin/enterprise", createEnterpriseAdminRoutes(requireUser));
+  app.route(
+    "/api/admin/enterprise",
+    createEnterpriseAdminRoutes(requireUser, governanceStore),
+  );
   app.on(["PUT", "PATCH", "DELETE"], "/api/auth/scim/*", (context) =>
     auth
       ? auth.handler(context.req.raw)
@@ -789,8 +829,34 @@ export function createApp(
     ),
   );
 
-  app.get("/api/me", requireUser, async (context) =>
-    context.json({
+  app.get("/api/me", requireUser, async (context) => {
+    /*
+     * The policy acceptance the app asks for before onboarding completes: the current version
+     * and the person's latest acceptance. Null policy means the deployment has not published
+     * one, which the app reads as nothing to accept.
+     */
+    let policy: {
+      version: string;
+      body: string;
+      acceptedAt: string | null;
+    } | null = null;
+    if (governanceStore) {
+      const current = await governanceStore.currentPolicy();
+      if (current.version) {
+        const accepted = await governanceStore.acceptanceFor(
+          context.var.actor.id,
+        );
+        policy = {
+          version: current.version,
+          body: current.body,
+          acceptedAt:
+            accepted?.policyVersion === current.version
+              ? accepted.acceptedAt
+              : null,
+        };
+      }
+    }
+    return context.json({
       user: {
         ...context.var.actor,
         /*
@@ -801,9 +867,56 @@ export function createApp(
         onboarding: onboardingStore
           ? await onboardingStore.status(context.var.actor.id)
           : null,
+        policy,
       },
-    }),
-  );
+    });
+  });
+  /** Accept the policy version currently published. Idempotent per (person, version). */
+  app.post("/api/me/policy-acceptance", requireUser, async (context) => {
+    if (!governanceStore) {
+      return context.json(
+        { error: "Policy acceptance is not available." },
+        503,
+      );
+    }
+    const current = await governanceStore.currentPolicy();
+    if (!current.version) {
+      return context.json(
+        { error: "This deployment has not published a policy to accept." },
+        409,
+      );
+    }
+    const body = (await context.req.json().catch(() => undefined)) as
+      | { version?: unknown }
+      | undefined;
+    if (body?.version !== current.version) {
+      return context.json(
+        {
+          error:
+            "Accept the current policy version: refresh the page and read the latest policy.",
+          currentVersion: current.version,
+        },
+        409,
+      );
+    }
+    const acceptance = await governanceStore.acceptPolicy(
+      context.var.actor.id,
+      current.version,
+    );
+    if (auditStore) {
+      await recordAuditEvent(auditStore, {
+        eventType: "policy.accepted",
+        targetType: "person",
+        targetId: context.var.actor.id,
+        actorUserId: context.var.actor.id,
+        payload: {
+          version: acceptance.policyVersion,
+          acceptedAt: acceptance.acceptedAt,
+        },
+      });
+    }
+    return context.json({ accepted: acceptance });
+  });
   app.post("/api/me/onboarding", requireUser, async (context) => {
     if (!onboardingStore) {
       return context.json({ error: "Onboarding is not available." }, 503);
@@ -950,10 +1063,27 @@ export function createApp(
       return context.json({ error: "Audit logging is not configured." }, 503);
     }
 
+    const url = new URL(context.req.url);
+    if (url.searchParams.get("format") === "csv") {
+      try {
+        const csv = await exportAuditCsv(auditReader, url);
+        return context.body(csv, 200, {
+          "content-type": "text/csv; charset=utf-8",
+          "content-disposition": `attachment; filename="orbo-audit-${new Date().toISOString().slice(0, 10)}.csv"`,
+          "cache-control": "no-store",
+        });
+      } catch (error) {
+        if (error instanceof AuditQueryError) {
+          return context.json({ error: error.message }, 400);
+        }
+        if (error instanceof AuditExportTooLargeError) {
+          return context.json({ error: error.message }, 413);
+        }
+        throw error;
+      }
+    }
     try {
-      return context.json(
-        await auditReader.list(auditQueryFromUrl(new URL(context.req.url))),
-      );
+      return context.json(await auditReader.list(auditQueryFromUrl(url)));
     } catch (error) {
       if (error instanceof AuditQueryError) {
         return context.json({ error: error.message }, 400);
@@ -1740,6 +1870,68 @@ export function createApp(
       createNotificationRoutes(coworker.notifications, requireUser),
     );
 
+  if (coworker?.turnFeedback)
+    app.route(
+      "/api/turn-feedback",
+      createTurnFeedbackRoutes(coworker.turnFeedback, requireUser),
+    );
+
+  /*
+   * The signed-in person's own spend (manager dashboard Usage card). Rides the governance
+   * store's usage_metering summary, scoped to the caller — never the admin deployment view.
+   */
+  if (governanceStore)
+    app.route(
+      "/api/me/spend",
+      createSpendRoutes(async ({ days, userId }) => {
+        const summary = await governanceStore.usageSummary({ days, userId });
+        return {
+          days: summary.days,
+          totals: summary.totals,
+          byBot: summary.byBot,
+          byModel: summary.byModel.map((row) => ({
+            model: row.model,
+            calls: row.calls,
+            inputTokens: row.inputTokens,
+            outputTokens: row.outputTokens,
+            costMicros: row.costMicros,
+          })),
+        };
+      }, requireUser),
+    );
+
+  if (coworker?.pages) {
+    app.route(
+      "/api/spaces",
+      createPageRoutes({ ...coworker.pages, auditStore }, requireUser),
+    );
+    app.route(
+      "/api/pages",
+      createCanonicalPageRoutes({ ...coworker.pages, auditStore }, requireUser),
+    );
+  }
+
+  /*
+   * Finance: CSV import, categorized summary and the savings-goal action. Rides the
+   * unified task ledger and the goals store, so it mounts only where both exist —
+   * the same degraded shape as every optional store here.
+   */
+  if (coworker?.finance)
+    app.route(
+      "/api/finance",
+      createFinanceRoutes(coworker.finance, requireUser),
+    );
+
+  /*
+   * Research as Work (WS-04): sample or live public-web research through the governed plugin
+   * transport. Absent leaves the route unmounted, the same degraded shape as finance above.
+   */
+  if (coworker?.research)
+    app.route(
+      "/api/research",
+      createResearchRoutes(coworker.research, requireUser),
+    );
+
   if (componentStore) {
     app.route(
       "/api/components",
@@ -1789,6 +1981,11 @@ export function createApp(
         },
         composio,
         coworker?.shared,
+        // Per-Bot tool families (D6): derived from the grants the store already holds.
+        attachmentDatabase
+          ? (agentId, serverId) =>
+              toolFamiliesForBot(attachmentDatabase, agentId, serverId)
+          : undefined,
       ),
     );
   }

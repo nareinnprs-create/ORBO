@@ -22,10 +22,12 @@ import {
   index,
   integer,
   pgTable,
+  primaryKey,
   text,
   timestamp,
 } from "drizzle-orm/pg-core";
 import { users } from "./core";
+import { jsonb } from "./json";
 import { spaces } from "./spaces";
 import { threads } from "./threads";
 
@@ -75,4 +77,31 @@ export const pages = pgTable(
   ],
 );
 
+/**
+ * Review-before-save receipts (08 §7; 18 §4). One row per `(threadId, toolCallId)`:
+ * a double-submit returns the same page, a different draft answers 409, and the row
+ * outlives the page so a retried approval can never recreate a deleted page.
+ */
+export const pageReviews = pgTable(
+  "page_reviews",
+  {
+    threadId: text("thread_id")
+      .notNull()
+      .references(() => threads.threadId, { onDelete: "cascade" }),
+    toolCallId: text("tool_call_id").notNull(),
+    pageId: text("page_id").notNull(),
+    spaceId: text("space_id")
+      .notNull()
+      .references(() => spaces.id, { onDelete: "cascade" }),
+    /** Snapshot of the approved draft: `{ title, content, spaceId }`. */
+    draft: jsonb("draft"),
+    createdAt: createdAt(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.threadId, table.toolCallId] }),
+    index("page_reviews_page_idx").on(table.pageId),
+  ],
+);
+
+export type PageReview = typeof pageReviews.$inferSelect;
 export type Page = typeof pages.$inferSelect;

@@ -15,6 +15,7 @@ import type {
 } from "../../responsibilities/triggers";
 import type {
   ResponsibilityContinuation,
+  ResponsibilityMilestone,
   ResponsibilitySource,
   ResponsibilitySubscription,
 } from "../../responsibilities/types";
@@ -54,6 +55,11 @@ export const responsibilities = pgTable(
     lastResult: text("last_result"),
     subscriptions: jsonb("subscriptions")
       .$type<ResponsibilitySubscription[]>()
+      .notNull()
+      .default([]),
+    /** Checkable steps under a goal (finance savings goals carry two fixed ones). */
+    milestones: jsonb("milestones")
+      .$type<ResponsibilityMilestone[]>()
       .notNull()
       .default([]),
     completedAt: timestamp("completed_at", { withTimezone: true }),

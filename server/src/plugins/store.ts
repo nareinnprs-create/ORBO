@@ -5360,6 +5360,112 @@ export function createPluginStore(options: PluginStoreOptions) {
      */
     oauthClientFor: storedOAuthClient,
 
+    /**
+     * End one person's own connection to a `user-oauth` server: revoke their grant here and ask the
+     * vendor to revoke it, then drop the pointer row.
+     *
+     * THE REVOKE IS LOCAL FIRST AND VENDOR SECOND. Revoking the vault row is what makes every later
+     * call refuse (`connectionTokenFor` reads `revokedAt` inside its lock), so the connection is
+     * dead here the moment this succeeds. The vendor revoke is best-effort on top: Google answers a
+     * token it already forgot with 400, which is not a failure, and a vendor outage must not leave
+     * a connection this deployment can still spend. Returns whether the vendor was asked.
+     *
+     * Only the asking person's own row is touched: the caller passes the session actor, never a
+     * name from a body, so one person cannot disconnect another's mailbox.
+     */
+    async disconnectUserConnection(input: {
+      serverId: string;
+      userId: string;
+      by: string;
+    }): Promise<{ disconnected: boolean; vendorRevocationRequested: boolean }> {
+      const [held] = await database
+        .select({
+          credentialId: mcpUserCredentials.credentialId,
+          scope: mcpUserCredentials.scope,
+        })
+        .from(mcpUserCredentials)
+        .where(
+          and(
+            eq(mcpUserCredentials.serverId, input.serverId),
+            eq(mcpUserCredentials.userId, input.userId),
+          ),
+        )
+        .limit(1);
+      if (!held) {
+        return { disconnected: false, vendorRevocationRequested: false };
+      }
+
+      const [credential] = await database
+        .select({
+          encryptedValue: credentialRows.encryptedValue,
+          revokedAt: credentialRows.revokedAt,
+        })
+        .from(credentialRows)
+        .where(eq(credentialRows.id, held.credentialId))
+        .limit(1);
+
+      let refreshToken: string | null = null;
+      if (credential && !credential.revokedAt) {
+        try {
+          refreshToken = await decryptSecret(
+            encryptionKey,
+            credential.encryptedValue,
+          );
+        } catch {
+          // An unreadable envelope is already unusable; the revoke below still retires the row.
+          refreshToken = null;
+        }
+        await credentials.revoke(held.credentialId);
+      }
+
+      await database
+        .delete(mcpUserCredentials)
+        .where(
+          and(
+            eq(mcpUserCredentials.serverId, input.serverId),
+            eq(mcpUserCredentials.userId, input.userId),
+          ),
+        );
+
+      let vendorRevocationRequested = false;
+      const entry = catalogueEntry(input.serverId);
+      if (
+        refreshToken &&
+        entry?.auth.kind === "user-oauth" &&
+        entry.auth.revokeUrl.startsWith("https://")
+      ) {
+        try {
+          const response = await fetch(entry.auth.revokeUrl, {
+            method: "POST",
+            headers: { "content-type": "application/x-www-form-urlencoded" },
+            body: new URLSearchParams({ token: refreshToken }),
+            redirect: "manual",
+            signal: AbortSignal.timeout(10_000),
+          });
+          // Google answers 400 for a token it has already forgotten; anything 2xx is a revoke.
+          vendorRevocationRequested = response.ok || response.status === 400;
+        } catch {
+          // Local access is already gone; the vendor revoke is an extra, not the gate.
+          vendorRevocationRequested = false;
+        }
+      }
+
+      await recordAuditEvent(auditStore, {
+        eventType: "mcp.account_disconnected",
+        targetType: "mcp_server",
+        targetId: input.serverId,
+        payload: {
+          actor: input.by,
+          server: input.serverId,
+          owner: input.userId,
+          reason: input.by === input.userId ? "self" : "admin",
+          vendorRevocationRequested,
+        },
+      });
+
+      return { disconnected: true, vendorRevocationRequested };
+    },
+
     /** Which `user-oauth` servers this person has connected, for their own settings page. */
     async connectionsFor(
       userId: string,

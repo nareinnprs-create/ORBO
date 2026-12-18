@@ -128,7 +128,7 @@ if [ "$CHECK_ONLY" = "true" ]; then
   else
     info "  KEY_ENCRYPTION_KEY: set"
   fi
-  check_key INTELLIGENCE_API_KEY "from: npx --yes copilotkit@latest login && npx --yes copilotkit@latest project select"
+  check_key ORBO_INTELLIGENCE_API_KEY "from: npx --yes copilotkit@latest login && npx --yes copilotkit@latest project select"
   if [ -z "$(setting OPENAI_API_KEY "")" ] && [ -z "$(setting ANTHROPIC_API_KEY "")" ] \
     && [ -z "$(setting GOOGLE_API_KEY "")" ] && [ -z "$(setting CLAUDE_CODE_OAUTH_TOKEN "")" ]; then
     red "  model key: MISSING — set OPENAI_API_KEY (or ANTHROPIC_API_KEY / GOOGLE_API_KEY)"
@@ -198,10 +198,10 @@ if [ "$(setting KEY_ENCRYPTION_KEY "")" = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
 else
   info "  KEY_ENCRYPTION_KEY: set"
 fi
-if [ -z "$(setting INTELLIGENCE_API_KEY "")" ]; then
-  red "  INTELLIGENCE_API_KEY: missing — the server refuses to start without it (see README.md)"
+if [ -z "$(setting ORBO_INTELLIGENCE_API_KEY "")" ]; then
+  red "  ORBO_INTELLIGENCE_API_KEY: missing — the server refuses to start without it (see README.md)"
 else
-  info "  INTELLIGENCE_API_KEY: set"
+  info "  ORBO_INTELLIGENCE_API_KEY: set"
 fi
 if [ -z "$(setting OPENAI_API_KEY "")" ] && [ -z "$(setting ANTHROPIC_API_KEY "")" ] \
   && [ -z "$(setting GOOGLE_API_KEY "")" ] && [ -z "$(setting CLAUDE_CODE_OAUTH_TOKEN "")" ]; then

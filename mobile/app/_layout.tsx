@@ -38,14 +38,60 @@ export default function Layout() {
     <Stack screenOptions={{ headerBackTitle: "Back" }}>
       <Stack.Screen name="index" options={{ title: "ORBO" }} />
       <Stack.Screen name="conversation" options={{ title: "Conversation" }} />
+      <Stack.Screen name="group" options={{ title: "Group" }} />
+      <Stack.Screen name="new" options={{ title: "New conversation" }} />
       <Stack.Screen name="approvals" options={{ title: "Approval inbox" }} />
       <Stack.Screen name="bots" options={{ title: "Bots" }} />
       <Stack.Screen name="bot" options={{ title: "Bot" }} />
+      <Stack.Screen name="bot-setup" options={{ title: "Setup" }} />
+      <Stack.Screen name="bot-sharing" options={{ title: "Sharing" }} />
+      <Stack.Screen
+        name="bot-responsibilities"
+        options={{ title: "Responsibilities" }}
+      />
+      <Stack.Screen name="bot-reach" options={{ title: "Reaching you" }} />
+      <Stack.Screen name="bot-memory" options={{ title: "Bot memory" }} />
+      <Stack.Screen
+        name="bot-approvals"
+        options={{ title: "Approval rules" }}
+      />
+      <Stack.Screen name="bot-rea" options={{ title: "Reverse engineering" }} />
       <Stack.Screen name="computer" options={{ title: "Computer" }} />
       <Stack.Screen name="routine" options={{ title: "Routine" }} />
+      <Stack.Screen name="routines" options={{ title: "Routines" }} />
+      <Stack.Screen name="skills" options={{ title: "Skills" }} />
+      <Stack.Screen name="team-bots" options={{ title: "Team Bots" }} />
       <Stack.Screen name="memory" options={{ title: "Memory" }} />
       <Stack.Screen name="rules" options={{ title: "Custom rules" }} />
       <Stack.Screen name="plugins" options={{ title: "Plugins" }} />
+      <Stack.Screen name="manager" options={{ title: "Dashboard" }} />
+      <Stack.Screen
+        name="onboarding"
+        options={{ title: "Welcome", headerBackVisible: false }}
+      />
+      <Stack.Screen name="sign-in" options={{ title: "Sign in" }} />
+      <Stack.Screen name="settings/index" options={{ title: "Settings" }} />
+      <Stack.Screen
+        name="settings/approvals"
+        options={{ title: "Approvals" }}
+      />
+      <Stack.Screen
+        name="settings/notifications"
+        options={{ title: "Notifications" }}
+      />
+      <Stack.Screen name="settings/memory" options={{ title: "Memory" }} />
+      <Stack.Screen
+        name="settings/passwords"
+        options={{ title: "Passwords" }}
+      />
+      <Stack.Screen
+        name="settings/connected-accounts"
+        options={{ title: "Connected accounts" }}
+      />
+      <Stack.Screen
+        name="settings/connected-account"
+        options={{ title: "Account" }}
+      />
     </Stack>
   );
 }

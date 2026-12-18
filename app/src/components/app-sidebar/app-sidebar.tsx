@@ -1,8 +1,10 @@
 import {
   IconBolt,
   IconBox,
+  IconChartPie,
   IconLayoutDashboard,
   IconLogout,
+  IconNotebook,
   IconPlus,
   IconSearch,
   IconSettings,
@@ -410,6 +412,43 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
                 <IconBox />
               </div>
               <span className="text-sm trackint-tight">Skills</span>
+            </SidebarMenuButton>
+          </SidebarMenuItem>
+          <SidebarMenuItem>
+            <SidebarMenuButton
+              className="hover:bg-foreground/5 h-10"
+              render={(props) => (
+                <Link
+                  {...props}
+                  to="/spaces"
+                  activeProps={{
+                    className: "bg-foreground/5",
+                  }}
+                />
+              )}
+            >
+              <div className="size-[28px] flex items-center justify-center">
+                <IconNotebook />
+              </div>
+              <span className="text-sm tracking-tight">Spaces</span>
+            </SidebarMenuButton>
+          </SidebarMenuItem>
+          <SidebarMenuItem>
+            {/* A person's own spending summary and savings goals; no Admin, no Bot needed. */}
+            <SidebarMenuButton
+              className="hover:bg-foreground/5 h-10"
+              render={(props) => (
+                <Link
+                  {...props}
+                  to="/finance"
+                  activeProps={{ className: "bg-foreground/5" }}
+                />
+              )}
+            >
+              <div className="size-[28px] flex items-center justify-center">
+                <IconChartPie />
+              </div>
+              <span className="text-sm">Finance</span>
             </SidebarMenuButton>
           </SidebarMenuItem>
           <SidebarMenuItem>

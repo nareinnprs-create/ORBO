@@ -3926,7 +3926,7 @@ mod tests {
     fn desktop_approval_transport_credential_reaches_only_the_server() {
         let secrets = Secrets::from([
             ("ORBO_DESKTOP_HOST_TOKEN".into(), "fixture-only".into()),
-            ("INTELLIGENCE_API_KEY".into(), "other-fixture".into()),
+            ("ORBO_INTELLIGENCE_API_KEY".into(), "other-fixture".into()),
         ]);
         for name in ["server", "worker", "app"] {
             let mut command = Command::new("unused");
@@ -3938,7 +3938,7 @@ mod tests {
                 "approval credential exposure to {name}"
             );
             assert_eq!(
-                vars[std::ffi::OsStr::new("INTELLIGENCE_API_KEY")],
+                vars[std::ffi::OsStr::new("ORBO_INTELLIGENCE_API_KEY")],
                 Some(std::ffi::OsStr::new("other-fixture"))
             );
         }

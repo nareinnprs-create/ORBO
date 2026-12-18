@@ -31,7 +31,7 @@ function appFor(options: { health?: Database } = {}) {
   // argument list by index so a future appended store cannot silently shift it.
   const args: unknown[] = Array.from({ length: 36 });
   args[0] = loadConfig(
-    testEnvironment({ INTELLIGENCE_API_URL: intelligenceUrl }),
+    testEnvironment({ ORBO_INTELLIGENCE_API_URL: intelligenceUrl }),
   );
   args[1] = {
     handler: () => new Response(null, { status: 204 }),

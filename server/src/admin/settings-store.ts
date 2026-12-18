@@ -12,9 +12,11 @@ import {
   actionRecords,
   capabilitySettings,
   enterpriseSettings,
+  modelPrices,
   modelUsage,
   networkPolicies,
   scimGroups,
+  usageMetering,
   userRoles,
   users,
 } from "../db/schema";
@@ -31,6 +33,8 @@ export type EnterpriseSettings = {
   inactiveComputerDays: number;
   modelAllowlist: { enabled: boolean; models: string[] };
   mcpAllowlist: { enabled: boolean; servers: string[] };
+  /** Who may become a member: open, roster approval, or allowlist. See join.ts. */
+  joinPolicy: "open" | "approval" | "allowlist";
 };
 
 export const DEFAULT_ENTERPRISE_SETTINGS: EnterpriseSettings = {
@@ -39,6 +43,7 @@ export const DEFAULT_ENTERPRISE_SETTINGS: EnterpriseSettings = {
   inactiveComputerDays: 30,
   modelAllowlist: { enabled: false, models: [] },
   mcpAllowlist: { enabled: false, servers: [] },
+  joinPolicy: "open",
 };
 
 const SETTING_KEYS = {
@@ -47,6 +52,7 @@ const SETTING_KEYS = {
   inactiveComputerDays: "inactive_computer_days",
   modelAllowlist: "model_allowlist",
   mcpAllowlist: "mcp_allowlist",
+  joinPolicy: "join_policy",
 } as const satisfies Record<keyof EnterpriseSettings, string>;
 
 export type NetworkPolicyRow = {
@@ -85,6 +91,13 @@ function unwrap<K extends keyof EnterpriseSettings>(
       typeof value === "number" && Number.isInteger(value) && value >= 0
         ? value
         : fallback
+    ) as EnterpriseSettings[K];
+  }
+  if (key === "joinPolicy") {
+    return (
+      value === "open" || value === "approval" || value === "allowlist"
+        ? value
+        : "open"
     ) as EnterpriseSettings[K];
   }
   const list = value as {
@@ -366,6 +379,47 @@ export function createEnterpriseStore(database: Database) {
         source: input.source,
         allowed: input.allowed,
       });
+    },
+
+    /**
+     * Record one run's token counts against the model price table, for the per-user cost view.
+     * Same seam as {@link recordModelUsage}: the run gate and the headless runner call this after
+     * a run that reported usage. Cost is computed at record time from `model_prices`.
+     */
+    async recordUsage(input: {
+      userId?: string | null;
+      agentId?: string | null;
+      threadId?: string | null;
+      runId?: string | null;
+      model: string;
+      inputTokens: number;
+      outputTokens: number;
+    }): Promise<{ costMicros: number }> {
+      const inputTokens = Math.max(0, Math.trunc(input.inputTokens));
+      const outputTokens = Math.max(0, Math.trunc(input.outputTokens));
+      const [price] = await database
+        .select()
+        .from(modelPrices)
+        .where(eq(modelPrices.model, input.model))
+        .limit(1);
+      const costMicros = price
+        ? Math.round(
+            (inputTokens * price.inputMicrosPerMillion +
+              outputTokens * price.outputMicrosPerMillion) /
+              1_000_000,
+          )
+        : 0;
+      await database.insert(usageMetering).values({
+        userId: input.userId ?? null,
+        agentId: input.agentId ?? null,
+        threadId: input.threadId ?? null,
+        runId: input.runId ?? null,
+        model: input.model,
+        inputTokens,
+        outputTokens,
+        costMicros,
+      });
+      return { costMicros };
     },
 
     async modelUsageSummary(sinceDays: number): Promise<ModelUsageSummary[]> {

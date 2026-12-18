@@ -15,14 +15,19 @@
  * the importer lands. `page_threads` / `page_reviews` land with the review flow,
  * not here.
  */
+import { sql } from "drizzle-orm";
 import {
+  type AnyPgColumn,
   index,
+  integer,
   pgTable,
   primaryKey,
   text,
   timestamp,
+  uuid,
 } from "drizzle-orm/pg-core";
-import { agents, users } from "./core";
+import { agents, attachments, users } from "./core";
+import { jsonb } from "./json";
 
 const createdAt = () =>
   timestamp("created_at", { withTimezone: true }).notNull().defaultNow();
@@ -63,5 +68,48 @@ export const agentSpaces = pgTable(
   ],
 );
 
+/**
+ * A PDF in a Space (23 §2.1). Metadata only; the bytes live in `attachments` so
+ * the deployment keeps one blob store and one `pg_dump` restore story (08 §7).
+ * `parent_id` records fill lineage: a filled copy points at the original, which
+ * stays untouched. `source` says where the row came from ("Uploaded by you",
+ * "Filled from <name>").
+ */
+export const spaceArtifacts = pgTable(
+  "space_artifacts",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    spaceId: text("space_id")
+      .notNull()
+      .references(() => spaces.id, { onDelete: "cascade" }),
+    ownerUserId: text("owner_user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    mimeType: text("mime_type").notNull().default("application/pdf"),
+    sizeBytes: integer("size_bytes").notNull(),
+    pageCount: integer("page_count").notNull(),
+    /** `[{ name, value, type }]` as inspected from the form, jsonb. */
+    fields: jsonb("fields").notNull().default(sql`'[]'::jsonb`),
+    source: text("source").notNull(),
+    parentId: uuid("parent_id").references(
+      (): AnyPgColumn => spaceArtifacts.id,
+      {
+        onDelete: "set null",
+      },
+    ),
+    attachmentId: uuid("attachment_id")
+      .notNull()
+      .references(() => attachments.id, { onDelete: "cascade" }),
+    createdAt: createdAt(),
+  },
+  (table) => [
+    index("space_artifacts_space_idx").on(table.spaceId, table.createdAt),
+    index("space_artifacts_owner_idx").on(table.ownerUserId, table.createdAt),
+    index("space_artifacts_parent_idx").on(table.parentId),
+  ],
+);
+
 export type Space = typeof spaces.$inferSelect;
 export type AgentSpace = typeof agentSpaces.$inferSelect;
+export type SpaceArtifact = typeof spaceArtifacts.$inferSelect;

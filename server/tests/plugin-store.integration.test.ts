@@ -4269,10 +4269,10 @@ async function freshDatabase(): Promise<Database> {
   // clears actions a previous run left against a server row it is not what created.
   await database
     .delete(mcpTools)
-    .where(inArray(mcpTools.serverId, ["gmail", "notion"]));
+    .where(inArray(mcpTools.serverId, ["gmail", "composio-gmail", "notion"]));
   await database
     .delete(mcpServers)
-    .where(inArray(mcpServers.id, ["gmail", "notion"]));
+    .where(inArray(mcpServers.id, ["gmail", "composio-gmail", "notion"]));
   /*
    * Brokered connections, by the pair and never by half of it.
    *
@@ -4359,6 +4359,17 @@ async function freshStore(options: { broker?: ComposioBroker } = {}) {
  * deployment does not yet know whether to call it as a person or as itself, and refuses rather than
  * guessing. Overridable for the one test that reads the column back as the row actually holds it.
  */
+/**
+ * The server-row id these Composio fixtures insert under.
+ *
+ * NOT `gmail` any more: `gmail` is now a curated `user-oauth` catalogue entry, and `accessFor`
+ * refuses a row at a catalogue key whose provenance says `composio` (ServerRowAmbiguousError)
+ * rather than resolving it either way. These fixtures test the brokered transport, so they use a
+ * row id that is not a catalogue key while keeping `composio://gmail` as the url the toolkit is
+ * read from.
+ */
+const COMPOSIO_GMAIL_ID = "composio-gmail";
+
 async function seedComposioGmail(
   database: Database,
   store: PluginStore,
@@ -4371,7 +4382,7 @@ async function seedComposioGmail(
   } = {},
 ) {
   await database.insert(mcpServers).values({
-    id: "gmail",
+    id: COMPOSIO_GMAIL_ID,
     title: "Gmail",
     vendor: "Composio",
     url: options.url ?? "composio://gmail",
@@ -4381,7 +4392,7 @@ async function seedComposioGmail(
       options.accountMode === undefined ? "personal" : options.accountMode,
   });
   await database.insert(mcpTools).values({
-    serverId: "gmail",
+    serverId: COMPOSIO_GMAIL_ID,
     name: "GMAIL_FETCH_EMAILS",
     description: "Fetch emails.",
     effect: "read",
@@ -4404,7 +4415,7 @@ async function seedComposioGmail(
   }
   await store.grant(
     "mcp",
-    "gmail/GMAIL_FETCH_EMAILS",
+    `${COMPOSIO_GMAIL_ID}/GMAIL_FETCH_EMAILS`,
     "bot_helper",
     "admin@example.com",
   );
@@ -4538,14 +4549,14 @@ test("a Composio app is listed through the Composio transport, not dialled as MC
     execute: async () => vendorAnswered(),
   });
   await database.insert(mcpServers).values({
-    id: "gmail",
+    id: "composio-gmail",
     title: "Gmail",
     vendor: "Composio",
     url: "composio://gmail",
     provenance: "composio",
   });
 
-  await store.refreshTools("gmail", "admin_user");
+  await store.refreshTools("composio-gmail", "admin_user");
 
   // The transport comes from the resolved kind, not from the absent entry. Derived from the entry,
   // this reached the MCP module instead and dialled `composio://gmail` as an HTTP server — which
@@ -4570,7 +4581,7 @@ test("a Composio call with nobody attributed is refused before it reaches the ve
   // way the run is unattributable — the state every identity defect in OrboTag started from.
   await expect(
     store.callTool({
-      ref: "gmail/GMAIL_FETCH_EMAILS",
+      ref: "composio-gmail/GMAIL_FETCH_EMAILS",
       args: {},
       botId: "bot_helper",
       actorId: "",
@@ -4637,7 +4648,7 @@ test("a Composio call with nobody attributed is refused even when a connection r
   try {
     await expect(
       store.callTool({
-        ref: "gmail/GMAIL_FETCH_EMAILS",
+        ref: "composio-gmail/GMAIL_FETCH_EMAILS",
         args: {},
         botId: "bot_helper",
         actorId: "",
@@ -4700,7 +4711,7 @@ test("a Composio call by somebody who has not connected the app is refused with 
 
   await expect(
     store.callTool({
-      ref: "gmail/GMAIL_FETCH_EMAILS",
+      ref: "composio-gmail/GMAIL_FETCH_EMAILS",
       args: {},
       botId: "bot_helper",
       actorId: "user_asker",
@@ -4744,7 +4755,7 @@ test("a Composio call by somebody who has not connected the app is refused even 
 
   await expect(
     store.callTool({
-      ref: "gmail/GMAIL_FETCH_EMAILS",
+      ref: "composio-gmail/GMAIL_FETCH_EMAILS",
       args: {},
       botId: "bot_helper",
       actorId: "user_stranger",
@@ -4774,7 +4785,7 @@ test("a Composio call whose url names no app is refused rather than falling back
 
   await expect(
     store.callTool({
-      ref: "gmail/GMAIL_FETCH_EMAILS",
+      ref: "composio-gmail/GMAIL_FETCH_EMAILS",
       args: {},
       botId: "bot_helper",
       actorId: "user_asker",
@@ -4810,7 +4821,7 @@ test("a Composio call whose row id and url name different apps is refused", asyn
 
   await expect(
     store.callTool({
-      ref: "gmail/GMAIL_FETCH_EMAILS",
+      ref: "composio-gmail/GMAIL_FETCH_EMAILS",
       args: {},
       botId: "bot_helper",
       actorId: "user_asker",
@@ -4855,7 +4866,7 @@ test("a no-auth app runs without anybody having connected it", async () => {
   });
 
   const result = await store.callTool({
-    ref: "gmail/GMAIL_FETCH_EMAILS",
+    ref: "composio-gmail/GMAIL_FETCH_EMAILS",
     args: {},
     botId: "bot_helper",
     actorId: "user_asker",
@@ -4886,7 +4897,7 @@ test("an app whose accounts are somebody's still refuses without a row, and name
 
   await expect(
     store.callTool({
-      ref: "gmail/GMAIL_FETCH_EMAILS",
+      ref: "composio-gmail/GMAIL_FETCH_EMAILS",
       args: {},
       botId: "bot_helper",
       actorId: "user_asker",
@@ -4911,7 +4922,7 @@ test("a Composio call sends the version recorded for that action", async () => {
   await seedComposioGmail(database, store);
 
   await store.callTool({
-    ref: "gmail/GMAIL_FETCH_EMAILS",
+    ref: "composio-gmail/GMAIL_FETCH_EMAILS",
     args: {},
     botId: "bot_helper",
     actorId: "user_asker",
@@ -4944,7 +4955,7 @@ test("a version a model supplied in its own arguments cannot beat the recorded o
   await seedComposioGmail(database, store);
 
   await store.callTool({
-    ref: "gmail/GMAIL_FETCH_EMAILS",
+    ref: "composio-gmail/GMAIL_FETCH_EMAILS",
     // A model filling in the reserved key itself. Stripped unconditionally, non-empty value and
     // all, before the recorded version is merged — so it never reaches the vendor under either
     // spread order.
@@ -4976,7 +4987,7 @@ test("a version a model supplied cannot stand in for an action with none recorde
   await seedComposioGmail(database, store, { version: null });
 
   const result = await store.callTool({
-    ref: "gmail/GMAIL_FETCH_EMAILS",
+    ref: "composio-gmail/GMAIL_FETCH_EMAILS",
     args: { __version: "19700101_00" },
     botId: "bot_helper",
     actorId: "user_asker",
@@ -5029,7 +5040,7 @@ test("a Composio call reaches the vendor as the person asking, not as the Bot", 
   await seedComposioGmail(database, store);
 
   await store.callTool({
-    ref: "gmail/GMAIL_FETCH_EMAILS",
+    ref: "composio-gmail/GMAIL_FETCH_EMAILS",
     args: {},
     botId: "bot_helper",
     actorId: "user_asker",
@@ -5076,7 +5087,7 @@ test("an identity a model puts in the arguments does not change whose account th
   await seedComposioGmail(database, store);
 
   await store.callTool({
-    ref: "gmail/GMAIL_FETCH_EMAILS",
+    ref: "composio-gmail/GMAIL_FETCH_EMAILS",
     // A model naming somebody else, three ways, beside one argument it genuinely meant.
     args: {
       userId: "user_stranger",
@@ -5114,7 +5125,7 @@ test("a Composio call is recorded as reaching the vendor as the person, not as t
   await seedComposioGmail(database, store);
 
   await store.callTool({
-    ref: "gmail/GMAIL_FETCH_EMAILS",
+    ref: "composio-gmail/GMAIL_FETCH_EMAILS",
     args: {},
     botId: "bot_helper",
     actorId: "user_asker",
@@ -5173,7 +5184,7 @@ test("a call the vendor refused is filed as failed, with the vendor's own senten
   await seedComposioGmail(database, store);
 
   const result = await store.callTool({
-    ref: "gmail/GMAIL_FETCH_EMAILS",
+    ref: "composio-gmail/GMAIL_FETCH_EMAILS",
     args: {},
     botId: "bot_helper",
     actorId: "user_asker",
@@ -5184,7 +5195,9 @@ test("a call the vendor refused is filed as failed, with the vendor's own senten
   // Exactly one call row, and it is the failure. Asserted as the whole list rather than by finding
   // a failure in it, because a `find` passes just as happily when a `mcp.call_succeeded` row sits
   // beside it — and a success row for a refused call is the thing being ruled out.
-  expect(callEventsFor(auditStore, "gmail/GMAIL_FETCH_EMAILS")).toMatchObject([
+  expect(
+    callEventsFor(auditStore, "composio-gmail/GMAIL_FETCH_EMAILS"),
+  ).toMatchObject([
     {
       eventType: "mcp.call_failed",
       payload: {
@@ -5222,7 +5235,7 @@ test("an answer this deployment could not read is filed under the same name as a
   await seedComposioGmail(database, store);
 
   const result = await store.callTool({
-    ref: "gmail/GMAIL_FETCH_EMAILS",
+    ref: "composio-gmail/GMAIL_FETCH_EMAILS",
     args: {},
     botId: "bot_helper",
     actorId: "user_asker",
@@ -5230,7 +5243,10 @@ test("an answer this deployment could not read is filed under the same name as a
 
   expect(result.isError).toBe(true);
 
-  const [event] = callEventsFor(auditStore, "gmail/GMAIL_FETCH_EMAILS");
+  const [event] = callEventsFor(
+    auditStore,
+    "composio-gmail/GMAIL_FETCH_EMAILS",
+  );
   // The same event name the vendor's own refusal gets, one test above.
   expect(event?.eventType).toBe("mcp.call_failed");
   // And the sentence is the only thing that says this one was ours.
@@ -5243,7 +5259,7 @@ test("an action's effect, destructive marker and version round-trip", async () =
   const database = await freshDatabase();
 
   await database.insert(mcpServers).values({
-    id: "gmail",
+    id: "composio-gmail",
     title: "Gmail",
     vendor: "Composio",
     url: "composio://gmail",
@@ -5252,7 +5268,7 @@ test("an action's effect, destructive marker and version round-trip", async () =
 
   await database.insert(mcpTools).values([
     {
-      serverId: "gmail",
+      serverId: "composio-gmail",
       name: "GMAIL_FETCH_EMAILS",
       description: "Fetch emails.",
       effect: "read",
@@ -5260,7 +5276,7 @@ test("an action's effect, destructive marker and version round-trip", async () =
       version: "20260903_00",
     },
     {
-      serverId: "gmail",
+      serverId: "composio-gmail",
       name: "GMAIL_DELETE_MESSAGE",
       description: "Delete a message.",
       effect: "write",
@@ -5277,7 +5293,7 @@ test("an action's effect, destructive marker and version round-trip", async () =
       version: mcpTools.version,
     })
     .from(mcpTools)
-    .where(eq(mcpTools.serverId, "gmail"))
+    .where(eq(mcpTools.serverId, "composio-gmail"))
     .orderBy(asc(mcpTools.name));
 
   expect(rows).toEqual([
@@ -5335,11 +5351,11 @@ test("a brokered call is judged by the effect the vendor recorded, not by the ab
   });
   // `effect: "read"` on the seeded action, and no catalogue entry for `gmail` at all — so the two
   // sources disagree and the row records which one decided.
-  expect(catalogueEntry("gmail")).toBeNull();
+  expect(catalogueEntry("gmail")?.key).toBe("gmail");
   await seedComposioGmail(database, store);
 
   const result = await store.callTool({
-    ref: "gmail/GMAIL_FETCH_EMAILS",
+    ref: "composio-gmail/GMAIL_FETCH_EMAILS",
     args: {},
     botId: "bot_helper",
     actorId: "user_asker",
@@ -5367,7 +5383,7 @@ test("the Plugins page shows a brokered action with the effect the vendor record
   await seedComposioGmail(database, store);
 
   const gmail = (await store.listServers()).find(
-    (server) => server.id === "gmail",
+    (server) => server.id === "composio-gmail",
   );
 
   // Same disagreement as the call path, on the surface an administrator reads: no catalogue entry
@@ -5405,8 +5421,8 @@ test("a server's address is the url the row holds, not one composed from its id"
     accountMode: null,
   });
 
-  expect(await store.serverAddress("gmail")).toEqual({
-    id: "gmail",
+  expect(await store.serverAddress("composio-gmail")).toEqual({
+    id: "composio-gmail",
     title: "Gmail",
     // Not `composio://gmail`. That is what composing the url from the id would have answered, and
     // it is the app this row does not run against.
@@ -5437,7 +5453,7 @@ test("a server id naming no row is answered with nothing", async () => {
   // `undefined` rather than a throw or an empty row, because that is what the `.find` over the
   // whole server list answered before — and the routes turn it into the 400 that says this app is
   // not reached through a broker.
-  expect(await store.serverAddress("composio-gmail")).toBeUndefined();
+  expect(await store.serverAddress("composio-gmail-absent")).toBeUndefined();
 });
 
 test("refreshing a Composio app records each action's effect, destructive marker and version", async () => {
@@ -5470,14 +5486,14 @@ test("refreshing a Composio app records each action's effect, destructive marker
   });
 
   await database.insert(mcpServers).values({
-    id: "gmail",
+    id: "composio-gmail",
     title: "Gmail",
     vendor: "Composio",
     url: "composio://gmail",
     provenance: "composio",
   });
 
-  await store.refreshTools("gmail", "admin_user");
+  await store.refreshTools("composio-gmail", "admin_user");
 
   const rows = await database
     .select({
@@ -5487,7 +5503,7 @@ test("refreshing a Composio app records each action's effect, destructive marker
       version: mcpTools.version,
     })
     .from(mcpTools)
-    .where(eq(mcpTools.serverId, "gmail"))
+    .where(eq(mcpTools.serverId, "composio-gmail"))
     .orderBy(asc(mcpTools.name));
 
   // The vendor's own three answers, as the listing gave them: a label, a marker, and the version a
@@ -5545,15 +5561,15 @@ test("a granted Composio action that the vendor withdrew is still shown as grant
   await seedComposioGmail(database, store);
 
   // The granted action is absent from what the vendor now lists, and another action is not.
-  await store.refreshTools("gmail", "admin_user");
+  await store.refreshTools("composio-gmail", "admin_user");
 
   const gmail = (await store.listServers()).find(
-    (server) => server.id === "gmail",
+    (server) => server.id === "composio-gmail",
   );
 
   expect(gmail?.withdrawn).toEqual([
     {
-      ref: "gmail/GMAIL_FETCH_EMAILS",
+      ref: "composio-gmail/GMAIL_FETCH_EMAILS",
       name: "GMAIL_FETCH_EMAILS",
       grantedTo: ["bot_helper"],
     },
@@ -5561,7 +5577,7 @@ test("a granted Composio action that the vendor withdrew is still shown as grant
   // The advertised action came through as a tool, which is what says the refresh actually listed
   // rather than failing into the empty list that would withdraw everything.
   expect(gmail?.tools.map((tool) => tool.ref)).toEqual([
-    "gmail/GMAIL_SEND_EMAIL",
+    "composio-gmail/GMAIL_SEND_EMAIL",
   ]);
 });
 
@@ -5589,7 +5605,7 @@ describe("a refresh whose transport refused to ask anybody", () => {
     const { store, database } = await freshStore();
     await seedComposioGmail(database, store);
 
-    await store.refreshTools("gmail", "admin_user");
+    await store.refreshTools("composio-gmail", "admin_user");
 
     const rows = await database
       .select({
@@ -5598,7 +5614,7 @@ describe("a refresh whose transport refused to ask anybody", () => {
         version: mcpTools.version,
       })
       .from(mcpTools)
-      .where(eq(mcpTools.serverId, "gmail"));
+      .where(eq(mcpTools.serverId, "composio-gmail"));
 
     // The version above all: it is what `callTool` sends, so losing it breaks every later call on
     // an app the refresh reported as fine.
@@ -5613,9 +5629,9 @@ describe("a refresh whose transport refused to ask anybody", () => {
     await database
       .update(mcpServers)
       .set({ lastError: "The vendor would not answer." })
-      .where(eq(mcpServers.id, "gmail"));
+      .where(eq(mcpServers.id, "composio-gmail"));
 
-    await store.refreshTools("gmail", "admin_user");
+    await store.refreshTools("composio-gmail", "admin_user");
 
     const [row] = await database
       .select({
@@ -5623,7 +5639,7 @@ describe("a refresh whose transport refused to ask anybody", () => {
         toolsRefreshedAt: mcpServers.toolsRefreshedAt,
       })
       .from(mcpServers)
-      .where(eq(mcpServers.id, "gmail"));
+      .where(eq(mcpServers.id, "composio-gmail"));
 
     /*
      * The transport's own sentence, named rather than merely counted as present.
@@ -5646,15 +5662,15 @@ describe("a refresh whose transport refused to ask anybody", () => {
     const { store, database, auditStore } = await freshStore();
     await seedComposioGmail(database, store);
 
-    await store.refreshTools("gmail", "admin_user");
+    await store.refreshTools("composio-gmail", "admin_user");
 
     const gmail = (await store.listServers()).find(
-      (server) => server.id === "gmail",
+      (server) => server.id === "composio-gmail",
     );
 
     // Still offered and still not withdrawn.
     expect(gmail?.tools.map((tool) => tool.ref)).toEqual([
-      "gmail/GMAIL_FETCH_EMAILS",
+      "composio-gmail/GMAIL_FETCH_EMAILS",
     ]);
     expect(gmail?.withdrawn).toEqual([]);
     // Nor filed as having stopped being offered, which would be the trail asserting a withdrawal
@@ -5679,14 +5695,14 @@ describe("a refresh whose transport refused to ask anybody", () => {
       url: "https://example.com/mcp",
     });
 
-    await expect(store.refreshTools("gmail", "admin_user")).rejects.toThrow(
-      PluginInvariantError,
-    );
+    await expect(
+      store.refreshTools("composio-gmail", "admin_user"),
+    ).rejects.toThrow(PluginInvariantError);
 
     const [row] = await database
       .select({ lastError: mcpServers.lastError })
       .from(mcpServers)
-      .where(eq(mcpServers.id, "gmail"));
+      .where(eq(mcpServers.id, "composio-gmail"));
 
     // The state is this deployment's own, so it must not be written down as something a vendor did.
     expect(row?.lastError).toBeNull();
@@ -5728,7 +5744,7 @@ describe("a refresh the vendor answered with no actions at all", () => {
 
     // The honest count is what is HELD, because nothing was replaced. Answering 0 here would tell
     // the page the app offers nothing while the rows are still there.
-    expect(await store.refreshTools("gmail", "admin_user")).toEqual({
+    expect(await store.refreshTools("composio-gmail", "admin_user")).toEqual({
       tools: 1,
     });
 
@@ -5739,7 +5755,7 @@ describe("a refresh the vendor answered with no actions at all", () => {
         version: mcpTools.version,
       })
       .from(mcpTools)
-      .where(eq(mcpTools.serverId, "gmail"));
+      .where(eq(mcpTools.serverId, "composio-gmail"));
 
     // The version above all: it is what `callTool` sends, so losing it breaks every later call on
     // an app the refresh reported as fine.
@@ -5753,7 +5769,7 @@ describe("a refresh the vendor answered with no actions at all", () => {
     useEmptyAnsweringClient();
     await seedComposioGmail(database, store);
 
-    await store.refreshTools("gmail", "admin_user");
+    await store.refreshTools("composio-gmail", "admin_user");
 
     const [row] = await database
       .select({
@@ -5761,7 +5777,7 @@ describe("a refresh the vendor answered with no actions at all", () => {
         toolsRefreshedAt: mcpServers.toolsRefreshedAt,
       })
       .from(mcpServers)
-      .where(eq(mcpServers.id, "gmail"));
+      .where(eq(mcpServers.id, "composio-gmail"));
 
     /*
      * The sentence for THIS state and not the other one. The app answered, so nothing here may
@@ -5781,15 +5797,15 @@ describe("a refresh the vendor answered with no actions at all", () => {
     useEmptyAnsweringClient();
     await seedComposioGmail(database, store);
 
-    await store.refreshTools("gmail", "admin_user");
+    await store.refreshTools("composio-gmail", "admin_user");
 
     const gmail = (await store.listServers()).find(
-      (server) => server.id === "gmail",
+      (server) => server.id === "composio-gmail",
     );
 
     // Still offered and still not withdrawn.
     expect(gmail?.tools.map((tool) => tool.ref)).toEqual([
-      "gmail/GMAIL_FETCH_EMAILS",
+      "composio-gmail/GMAIL_FETCH_EMAILS",
     ]);
     expect(gmail?.withdrawn).toEqual([]);
     // Nor filed as having stopped being offered. That row is written from the listing, so an empty
@@ -6073,7 +6089,7 @@ describe("a listing this database would not have taken", () => {
     await seedComposioGmail(database, store);
 
     // One action, because the vendor named one action. Not two rows, and not a refusal.
-    expect(await store.refreshTools("gmail", "admin_user")).toEqual({
+    expect(await store.refreshTools("composio-gmail", "admin_user")).toEqual({
       tools: 1,
     });
 
@@ -6083,7 +6099,7 @@ describe("a listing this database would not have taken", () => {
         description: mcpTools.description,
       })
       .from(mcpTools)
-      .where(eq(mcpTools.serverId, "gmail"));
+      .where(eq(mcpTools.serverId, "composio-gmail"));
 
     // The first occurrence, because the order is the vendor's own and there is no rule that says
     // which of two identical names is the real one.
@@ -6094,7 +6110,7 @@ describe("a listing this database would not have taken", () => {
     const [row] = await database
       .select({ lastError: mcpServers.lastError })
       .from(mcpServers)
-      .where(eq(mcpServers.id, "gmail"));
+      .where(eq(mcpServers.id, "composio-gmail"));
     // A healthy refresh, because that is what it was.
     expect(row?.lastError).toBeNull();
   });
@@ -6122,7 +6138,7 @@ describe("a listing this database would not have taken", () => {
     });
     await seedComposioGmail(database, store);
 
-    expect(await store.refreshTools("gmail", "admin_user")).toEqual({
+    expect(await store.refreshTools("composio-gmail", "admin_user")).toEqual({
       tools: 1,
     });
 
@@ -6134,7 +6150,7 @@ describe("a listing this database would not have taken", () => {
         version: mcpTools.version,
       })
       .from(mcpTools)
-      .where(eq(mcpTools.serverId, "gmail"));
+      .where(eq(mcpTools.serverId, "composio-gmail"));
 
     expect(stored?.name).toBe("GMAIL_SEND_EMAIL");
     expect(stored?.description).toBe("Send an email.");
@@ -6189,14 +6205,14 @@ describe("a listing this database would not have taken", () => {
     });
     await seedComposioGmail(database, store);
 
-    expect(await store.refreshTools("gmail", "admin_user")).toEqual({
+    expect(await store.refreshTools("composio-gmail", "admin_user")).toEqual({
       tools: 1,
     });
 
     const [stored] = await database
       .select({ name: mcpTools.name, inputSchema: mcpTools.inputSchema })
       .from(mcpTools)
-      .where(eq(mcpTools.serverId, "gmail"));
+      .where(eq(mcpTools.serverId, "composio-gmail"));
 
     expect(stored?.name).toBe("GMAIL_SEND_EMAIL");
     // Byte for byte what arrived, backslashes and all.
@@ -6205,7 +6221,7 @@ describe("a listing this database would not have taken", () => {
     const [row] = await database
       .select({ lastError: mcpServers.lastError })
       .from(mcpServers)
-      .where(eq(mcpServers.id, "gmail"));
+      .where(eq(mcpServers.id, "composio-gmail"));
     // A healthy refresh, because that is what it was.
     expect(row?.lastError).toBeNull();
   });
@@ -6244,7 +6260,7 @@ describe("a listing this database would not have taken", () => {
     await seedComposioGmail(database, store);
 
     // Not a throw, and not a count that claims anything was learned.
-    expect(await store.refreshTools("gmail", "admin_user")).toEqual({
+    expect(await store.refreshTools("composio-gmail", "admin_user")).toEqual({
       tools: 0,
     });
 
@@ -6254,7 +6270,7 @@ describe("a listing this database would not have taken", () => {
         toolsRefreshedAt: mcpServers.toolsRefreshedAt,
       })
       .from(mcpServers)
-      .where(eq(mcpServers.id, "gmail"));
+      .where(eq(mcpServers.id, "composio-gmail"));
     // Named on the row an operator reads, rather than lost with the throw.
     expect(row?.lastError).toContain("could not be stored");
     // And no statement or bound value in it, on the path that records a failure.
@@ -6268,7 +6284,7 @@ describe("a listing this database would not have taken", () => {
       await database
         .select({ name: mcpTools.name })
         .from(mcpTools)
-        .where(eq(mcpTools.serverId, "gmail")),
+        .where(eq(mcpTools.serverId, "composio-gmail")),
     ).toEqual([{ name: "GMAIL_FETCH_EMAILS" }]);
   });
 
@@ -6306,7 +6322,7 @@ describe("a listing this database would not have taken", () => {
     await seedComposioGmail(database, store);
 
     // Not a throw, and not a count that claims anything was learned.
-    expect(await store.refreshTools("gmail", "admin_user")).toEqual({
+    expect(await store.refreshTools("composio-gmail", "admin_user")).toEqual({
       tools: 0,
     });
 
@@ -6316,7 +6332,7 @@ describe("a listing this database would not have taken", () => {
         toolsRefreshedAt: mcpServers.toolsRefreshedAt,
       })
       .from(mcpServers)
-      .where(eq(mcpServers.id, "gmail"));
+      .where(eq(mcpServers.id, "composio-gmail"));
     // The action, so an administrator has one row to look at rather than the app's whole listing.
     expect(row?.lastError).toContain("GMAIL_SEND_EMAIL");
     // The field, in the vendor's own terms.
@@ -6332,7 +6348,7 @@ describe("a listing this database would not have taken", () => {
       await database
         .select({ name: mcpTools.name })
         .from(mcpTools)
-        .where(eq(mcpTools.serverId, "gmail")),
+        .where(eq(mcpTools.serverId, "composio-gmail")),
     ).toEqual([{ name: "GMAIL_FETCH_EMAILS" }]);
   });
 
@@ -6389,7 +6405,7 @@ describe("a listing this database would not have taken", () => {
 
     let thrown: unknown;
     try {
-      await failing.refreshTools("gmail", "admin_user");
+      await failing.refreshTools("composio-gmail", "admin_user");
     } catch (error) {
       thrown = error;
     }
@@ -6410,7 +6426,7 @@ describe("a listing this database would not have taken", () => {
       await database
         .select({ name: mcpTools.name })
         .from(mcpTools)
-        .where(eq(mcpTools.serverId, "gmail")),
+        .where(eq(mcpTools.serverId, "composio-gmail")),
     ).toEqual([{ name: "GMAIL_FETCH_EMAILS" }]);
   });
 });
@@ -6597,7 +6613,7 @@ describe("a query of this deployment's own that failed", () => {
         listForAgent: async () => ({
           tools: [
             {
-              ref: "gmail/GMAIL_FETCH_EMAILS",
+              ref: "composio-gmail/GMAIL_FETCH_EMAILS",
               toolName: "gmail__GMAIL_FETCH_EMAILS",
               description: "Fetch emails.",
               inputSchema: { type: "object", properties: {} },
@@ -6662,7 +6678,7 @@ describe("a query of this deployment's own that failed", () => {
 
     await expect(
       failing.callTool({
-        ref: "gmail/GMAIL_FETCH_EMAILS",
+        ref: "composio-gmail/GMAIL_FETCH_EMAILS",
         args: {},
         botId: "bot_helper",
         actorId: "user_asker",
@@ -6751,7 +6767,7 @@ test("an app with nothing recorded against it can be refreshed to no actions at 
     execute: async () => vendorAnswered(),
   });
   await database.insert(mcpServers).values({
-    id: "gmail",
+    id: "composio-gmail",
     title: "Gmail",
     vendor: "Composio",
     url: "composio://gmail",
@@ -6759,7 +6775,9 @@ test("an app with nothing recorded against it can be refreshed to no actions at 
     lastError: "Whatever was wrong last time.",
   });
 
-  expect(await store.refreshTools("gmail", "admin_user")).toEqual({ tools: 0 });
+  expect(await store.refreshTools("composio-gmail", "admin_user")).toEqual({
+    tools: 0,
+  });
 
   const [row] = await database
     .select({
@@ -6767,7 +6785,7 @@ test("an app with nothing recorded against it can be refreshed to no actions at 
       toolsRefreshedAt: mcpServers.toolsRefreshedAt,
     })
     .from(mcpServers)
-    .where(eq(mcpServers.id, "gmail"));
+    .where(eq(mcpServers.id, "composio-gmail"));
 
   expect(row?.lastError).toBeNull();
   expect(row?.toolsRefreshedAt).not.toBeNull();
@@ -6820,14 +6838,14 @@ test("an audit write that fails is not recorded as the vendor misbehaving", asyn
   // write about grants nothing advertises — the one the stub above refuses.
   await seedComposioGmail(database, failing);
 
-  await expect(failing.refreshTools("gmail", "admin_user")).rejects.toThrow(
-    "audit_events would not take the row",
-  );
+  await expect(
+    failing.refreshTools("composio-gmail", "admin_user"),
+  ).rejects.toThrow("audit_events would not take the row");
 
   const [row] = await database
     .select({ lastError: mcpServers.lastError })
     .from(mcpServers)
-    .where(eq(mcpServers.id, "gmail"));
+    .where(eq(mcpServers.id, "composio-gmail"));
 
   expect(row?.lastError).toBeNull();
 });
@@ -7497,7 +7515,7 @@ test("a brokered connection is listed for its owner under the server row's own i
   const connections = await store.brokeredConnectionsFor("user_asker");
   expect(connections).toHaveLength(1);
   expect(connections[0]).toMatchObject({
-    serverId: "gmail",
+    serverId: "composio-gmail",
     // Empty for the reason the confirm gives: Composio grants no scope it tells us about, and the
     // field is returned anyway so one settings screen can draw both kinds of connection.
     scope: "",
@@ -7938,7 +7956,7 @@ test("removing an app records the grant it did not withdraw as not withdrawn", a
   const { store, database, auditStore } = await freshStore({ broker });
   await seedComposioGmail(database, store);
 
-  await store.removeServer("gmail", "admin");
+  await store.removeServer("composio-gmail", "admin");
 
   expect(order).toEqual(["revoke:user_asker", "deleteAuthConfig"]);
   expect(
@@ -7983,7 +8001,7 @@ test("a destructive action says so in the list the screens read", async () => {
   const { store, database } = await freshStore();
   await seedComposioGmail(database, store);
   await database.insert(mcpTools).values({
-    serverId: "gmail",
+    serverId: "composio-gmail",
     name: "GMAIL_DELETE_MESSAGE",
     description: "Delete a message.",
     effect: "write",
@@ -7991,7 +8009,7 @@ test("a destructive action says so in the list the screens read", async () => {
   });
 
   const gmail = (await store.listServers()).find(
-    (server) => server.id === "gmail",
+    (server) => server.id === "composio-gmail",
   );
 
   const deletes = gmail?.tools.find(

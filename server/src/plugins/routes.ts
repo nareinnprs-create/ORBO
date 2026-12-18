@@ -210,6 +210,11 @@ export function createPluginRoutes(
    * Shared in the first place.
    */
   shared?: { modes: AccountModeSwitch; use: SharedUseStore },
+  /**
+   * Per-Bot tool families (D6), derived from grants. Optional and last, for the same reason
+   * as `shared`: absent, the tool-families route answers an empty list rather than failing.
+   */
+  toolFamiliesOf?: (agentId: string, serverId: string) => Promise<unknown[]>,
 ) {
   const routes = new Hono<{ Variables: AppVariables }>();
 
@@ -2146,8 +2151,34 @@ export function createPluginRoutes(
    * refused to anybody but an administrator.
    */
   routes.delete("/servers/:id/connection", requireUser, async (context) => {
-    const resolved = await brokeredAccountFor(context, context.req.param("id"));
+    const serverId = context.req.param("id");
+    const resolved = await brokeredAccountFor(context, serverId);
     if (resolved.refusal) {
+      /*
+       * NOT BROKERED. A `user-oauth` server (Drive, Gmail, Calendar) keeps each person's grant in
+       * this deployment's vault; disconnecting it is that person revoking their own grant here and
+       * at the vendor. The actor comes from the session and never from the request. Everything
+       * that is neither brokered nor a `user-oauth` entry keeps the refusal `brokeredAccountFor`
+       * already wrote.
+       */
+      const entry = catalogueEntry(serverId);
+      const row = await store.serverAddress(serverId);
+      if (entry?.auth.kind === "user-oauth" && row) {
+        try {
+          return context.json(
+            await store.disconnectUserConnection({
+              serverId,
+              userId: context.var.actor.id,
+              by: context.var.actor.id,
+            }),
+          );
+        } catch (error) {
+          if (isDeploymentFault(error)) {
+            return context.json({ error: deploymentFaultSentence(error) }, 409);
+          }
+          throw error;
+        }
+      }
       return context.json(
         { error: resolved.refusal.error },
         resolved.refusal.status,
@@ -2766,6 +2797,29 @@ export function createPluginRoutes(
       return context.json({ error: "There is no such Bot." }, 404);
     }
     return context.json(await store.listForAgent(agentId));
+  });
+
+  /**
+   * One Bot's tool families for one server, derived from its grants (D6: RE tool-family
+   * picker per Bot). Same visibility rule as the grant list above: a Bot's tools are a
+   * fact about that Bot. `?server=` names the server id (`rea`); unknown answers [].
+   */
+  routes.get("/for/:agentId/tool-families", requireUser, async (context) => {
+    const agentId = context.req.param("agentId");
+    if (!(await canUseBot(context.var.actor, agentId))) {
+      return context.json({ error: "There is no such Bot." }, 404);
+    }
+    const serverId = context.req.query("server");
+    if (!serverId || serverId.length > 128) {
+      return context.json(
+        { error: 'Query parameter "server" is required.' },
+        400,
+      );
+    }
+    if (!toolFamiliesOf) return context.json({ families: [] });
+    return context.json({
+      families: await toolFamiliesOf(agentId, serverId),
+    });
   });
 
   /**

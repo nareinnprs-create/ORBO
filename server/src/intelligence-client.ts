@@ -1,14 +1,14 @@
-import { CopilotKitIntelligence } from "@copilotkit/runtime/v2";
 import type { IntelligenceSettings } from "./config";
+import { OrboIntelligence } from "./copilot-layer/thread-store";
 import {
   clearDesktopConnectionFailure,
   recordDesktopConnectionFailure,
 } from "./desktop-connection-failure";
 
-/** Observe the SDK's typed HTTP errors before runtime handlers turn them into generic 500s. */
-export function observeIntelligenceAuthentication<
-  T extends CopilotKitIntelligence,
->(client: T): T {
+/** Observe the client's typed HTTP errors before runtime handlers turn them into generic 500s. */
+export function observeIntelligenceAuthentication<T extends OrboIntelligence>(
+  client: T,
+): T {
   const methods = new Map<PropertyKey, (...args: unknown[]) => unknown>();
   return new Proxy(client, {
     get(target, property) {
@@ -71,9 +71,9 @@ export function observeIntelligenceAuthentication<
  */
 export function createIntelligenceClient(
   settings: IntelligenceSettings,
-): CopilotKitIntelligence {
+): OrboIntelligence {
   return observeIntelligenceAuthentication(
-    new CopilotKitIntelligence({
+    new OrboIntelligence({
       apiUrl: settings.apiUrl,
       wsUrl: settings.gatewayWsUrl,
       apiKey: settings.apiKey,

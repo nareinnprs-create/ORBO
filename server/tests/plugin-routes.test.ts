@@ -1583,6 +1583,12 @@ function brokeredApp(
   }> = [];
   /** Every time the route went and asked Composio what an app wants typed in. */
   const asked: Array<{ toolkit: string; authScheme: string }> = [];
+  /** Every `user-oauth` disconnect that reached the store. */
+  const userDisconnects: Array<{
+    serverId: string;
+    userId: string;
+    by: string;
+  }> = [];
   /**
    * Every submission that reached the store, which is what the filter is asserted through.
    *
@@ -1660,10 +1666,19 @@ function brokeredApp(
      * confusing answer would come from.
      */
     {
-      id: "notion",
+      id: "google-drive",
+      title: "Google Drive",
+      url: "https://www.googleapis.com/drive/v3",
+      authScheme: null,
+    },
+    {
+      id: "custom-mcp",
       title: "Notion",
       url: "https://notion.test/mcp",
-      // Null is not an older brokered row; it is a row that is not brokered at all.
+      // Null is not an older brokered row; it is a row that is not brokered at all. The id is a
+      // plain non-catalogue row: `notion` is now a curated `user-oauth` entry whose disconnect is
+      // its own route behaviour, and this fixture is for the "not reached through a broker"
+      // refusal.
       authScheme: null,
     },
     /*
@@ -1727,6 +1742,15 @@ function brokeredApp(
      */
     serverAddress: async (serverId: string) =>
       rows.find((row) => row.id === serverId),
+    // The disconnect route asks the store for a non-brokered `user-oauth` server's own connection.
+    disconnectUserConnection: async (input: {
+      serverId: string;
+      userId: string;
+      by: string;
+    }) => {
+      userDisconnects.push(input);
+      return { disconnected: true, vendorRevocationRequested: true };
+    },
     listSkills: async () => [],
     /**
      * Whose account a row acts for, the same way the real one answers it: the actor's own for a
@@ -1883,6 +1907,7 @@ function brokeredApp(
     confirmed,
     rechecked,
     disconnected,
+    userDisconnects,
     asked,
     submitted,
     /**
@@ -2972,14 +2997,34 @@ describe("confirming and ending a brokered connection", () => {
     ]);
   });
 
+  test("disconnecting a user-oauth connector revokes the session's own grant, whatever the caller says", async () => {
+    const { disconnect, userDisconnects } = brokeredApp();
+    // A `user-oauth` row this deployment really has: the session actor's own grant, never a user
+    // id the request names.
+    const response = await disconnect({
+      serverId: "google-drive",
+      body: { userId: SOMEBODY_ELSE.id },
+      query: `?userId=${SOMEBODY_ELSE.id}`,
+    });
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      disconnected: true,
+      vendorRevocationRequested: true,
+    });
+    expect(userDisconnects).toEqual([
+      { serverId: "google-drive", userId: ADMIN.id, by: ADMIN.id },
+    ]);
+  });
+
   test("an app that is not brokered is refused for what is actually wrong", async () => {
     // `notion` is a row this deployment really has. What is wrong is not that it is missing but
     // that its connection does not live at Composio, and the sentence says so rather than talking
     // about a broker setting or an app nobody has heard of.
     const { confirmed, disconnected, confirm, disconnect } = brokeredApp();
 
-    const confirmResponse = await confirm({ serverId: "notion" });
-    const disconnectResponse = await disconnect({ serverId: "notion" });
+    const confirmResponse = await confirm({ serverId: "custom-mcp" });
+    const disconnectResponse = await disconnect({ serverId: "custom-mcp" });
 
     expect(confirmResponse.status).toBe(400);
     expect(disconnectResponse.status).toBe(400);

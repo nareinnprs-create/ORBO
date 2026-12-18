@@ -559,15 +559,15 @@ pub fn compose(
     // picked up arrives here intact. Compose keeps it, the provider rejects the key, and the Bot
     // reports that it cannot answer without ever naming the space.
     env.insert(
-        "INTELLIGENCE_API_URL".into(),
+        "ORBO_INTELLIGENCE_API_URL".into(),
         intelligence.api_url.trim().to_string(),
     );
     env.insert(
-        "INTELLIGENCE_GATEWAY_WS_URL".into(),
+        "ORBO_INTELLIGENCE_GATEWAY_WS_URL".into(),
         intelligence.gateway_ws_url.trim().to_string(),
     );
     env.insert(
-        "INTELLIGENCE_API_KEY".into(),
+        "ORBO_INTELLIGENCE_API_KEY".into(),
         intelligence.api_key.trim().to_string(),
     );
 
@@ -1429,9 +1429,9 @@ HTTPS_PROXY=http://proxy:8080
             &BTreeMap::new(),
         );
 
-        assert_eq!(env["INTELLIGENCE_API_URL"], "https://api.example");
-        assert_eq!(env["INTELLIGENCE_GATEWAY_WS_URL"], "wss://realtime.example");
-        assert_eq!(env["INTELLIGENCE_API_KEY"], "key-with-a-trailing-space");
+        assert_eq!(env["ORBO_INTELLIGENCE_API_URL"], "https://api.example");
+        assert_eq!(env["ORBO_INTELLIGENCE_GATEWAY_WS_URL"], "wss://realtime.example");
+        assert_eq!(env["ORBO_INTELLIGENCE_API_KEY"], "key-with-a-trailing-space");
         // Unchanged, and the reason the other three now match it.
         assert_eq!(env["OPENAI_API_KEY"], "sk-model");
     }
@@ -1451,8 +1451,8 @@ HTTPS_PROXY=http://proxy:8080
             None,
             &BTreeMap::new(),
         );
-        assert_eq!(env["INTELLIGENCE_API_URL"], "https://api.example");
-        assert_eq!(env["INTELLIGENCE_API_KEY"], "key");
+        assert_eq!(env["ORBO_INTELLIGENCE_API_URL"], "https://api.example");
+        assert_eq!(env["ORBO_INTELLIGENCE_API_KEY"], "key");
     }
 
     #[test]
@@ -2881,25 +2881,25 @@ mod model_tests {
         let path = dir.join(".env");
         std::fs::write(
             &path,
-            "# a comment\nINTELLIGENCE_API_KEY=already-here\nINTELLIGENCE_API_URL=\nSOMETHING_ELSE=theirs\n",
+            "# a comment\nORBO_INTELLIGENCE_API_KEY=already-here\nORBO_INTELLIGENCE_API_URL=\nSOMETHING_ELSE=theirs\n",
         )
         .unwrap();
 
         let found = already_set(
             &path,
             &[
-                "INTELLIGENCE_API_KEY",
-                "INTELLIGENCE_API_URL",
+                "ORBO_INTELLIGENCE_API_KEY",
+                "ORBO_INTELLIGENCE_API_URL",
                 "SOMETHING_ELSE",
             ],
         );
         assert_eq!(
-            found.get("INTELLIGENCE_API_KEY").map(String::as_str),
+            found.get("ORBO_INTELLIGENCE_API_KEY").map(String::as_str),
             Some("already-here")
         );
         // Blank is not a value: the writer clears keys a choice does not imply, and handing those
         // back would undo that.
-        assert!(!found.contains_key("INTELLIGENCE_API_URL"));
+        assert!(!found.contains_key("ORBO_INTELLIGENCE_API_URL"));
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -2909,17 +2909,17 @@ mod model_tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(".env");
 
-        let missing = read_already_set(&path, &["INTELLIGENCE_API_KEY"]).unwrap();
+        let missing = read_already_set(&path, &["ORBO_INTELLIGENCE_API_KEY"]).unwrap();
         assert!(missing.is_empty());
 
         std::fs::create_dir(&path).unwrap();
-        let directory = read_already_set(&path, &["INTELLIGENCE_API_KEY"])
+        let directory = read_already_set(&path, &["ORBO_INTELLIGENCE_API_KEY"])
             .expect_err("a directory .env is not a first-run empty file");
         assert_ne!(directory.kind(), std::io::ErrorKind::NotFound);
         std::fs::remove_dir(&path).unwrap();
 
-        std::fs::write(&path, b"INTELLIGENCE_API_KEY=\xff\n").unwrap();
-        let invalid = read_already_set(&path, &["INTELLIGENCE_API_KEY"])
+        std::fs::write(&path, b"ORBO_INTELLIGENCE_API_KEY=\xff\n").unwrap();
+        let invalid = read_already_set(&path, &["ORBO_INTELLIGENCE_API_KEY"])
             .expect_err("invalid UTF-8 must not be treated as absent");
         assert_eq!(invalid.kind(), std::io::ErrorKind::InvalidData);
         std::fs::remove_dir_all(&dir).ok();
@@ -2930,12 +2930,12 @@ mod model_tests {
         let dir = temp_root("invalid-write");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(".env");
-        let original = b"CUSTOM=\xff\nINTELLIGENCE_API_KEY=legacy\n".to_vec();
+        let original = b"CUSTOM=\xff\nORBO_INTELLIGENCE_API_KEY=legacy\n".to_vec();
         std::fs::write(&path, &original).unwrap();
 
         let error = write(
             &path,
-            &BTreeMap::from([("INTELLIGENCE_API_KEY".into(), "replacement".into())]),
+            &BTreeMap::from([("ORBO_INTELLIGENCE_API_KEY".into(), "replacement".into())]),
             &BTreeMap::new(),
         )
         .expect_err("invalid UTF-8 input must stop replacement writes");
@@ -2951,8 +2951,8 @@ mod model_tests {
         let dir = temp_root("read2");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(".env");
-        std::fs::write(&path, "PRIVATE_THING=not-yours\nINTELLIGENCE_API_KEY=k\n").unwrap();
-        let found = already_set(&path, &["INTELLIGENCE_API_KEY"]);
+        std::fs::write(&path, "PRIVATE_THING=not-yours\nORBO_INTELLIGENCE_API_KEY=k\n").unwrap();
+        let found = already_set(&path, &["ORBO_INTELLIGENCE_API_KEY"]);
         assert_eq!(found.len(), 1);
         assert!(!found.contains_key("PRIVATE_THING"));
         std::fs::remove_dir_all(&dir).ok();
@@ -2961,7 +2961,7 @@ mod model_tests {
     /// No file is not an error; it is a first run.
     #[test]
     fn a_missing_file_reads_back_nothing() {
-        let found = already_set(Path::new("/nowhere/at/all/.env"), &["INTELLIGENCE_API_KEY"]);
+        let found = already_set(Path::new("/nowhere/at/all/.env"), &["ORBO_INTELLIGENCE_API_KEY"]);
         assert!(found.is_empty());
     }
 }
