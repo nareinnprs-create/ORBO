@@ -1,4 +1,3 @@
-import { OpenGenerativeUIActivityRenderer } from "@copilotkit/react-core/v2";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import { useId, useState } from "react";
@@ -15,6 +14,7 @@ import {
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
+import { OpenGenerativeUIActivityRenderer } from "@/lib/client-runtime";
 import {
   deleteSandboxedMutationOptions,
   publishSandboxedMutationOptions,

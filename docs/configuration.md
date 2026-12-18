@@ -16,17 +16,19 @@ bash scripts/start.sh
 
 ## Required API server variables
 
-| Variable                      | Meaning                                                                                               |
-| ----------------------------- | ----------------------------------------------------------------------------------------------------- |
-| `DATABASE_URL`                | PostgreSQL connection string.                                                                         |
-| `KEY_ENCRYPTION_KEY`          | Base64-encoded 32-byte key for encrypted stored credentials. Generate with `openssl rand -base64 32`. |
-| `INTELLIGENCE_API_URL`        | CopilotKit Intelligence API URL.                                                                      |
-| `INTELLIGENCE_GATEWAY_WS_URL` | CopilotKit Intelligence realtime gateway URL.                                                         |
-| `INTELLIGENCE_API_KEY`        | Runtime key for the Intelligence project.                                                             |
+| Variable                          | Meaning                                                                                               |
+| --------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `DATABASE_URL`                    | PostgreSQL connection string.                                                                         |
+| `KEY_ENCRYPTION_KEY`              | Base64-encoded 32-byte key for encrypted stored credentials. Generate with `openssl rand -base64 32`. |
+| `ORBO_INTELLIGENCE_API_URL`       | ORBO Intelligence API URL.                                                                            |
+| `ORBO_INTELLIGENCE_GATEWAY_WS_URL`| ORBO Intelligence realtime gateway URL.                                                               |
+| `ORBO_INTELLIGENCE_API_KEY`       | Runtime key for the Intelligence project.                                                             |
 
-All five above stop server startup if missing. The three `INTELLIGENCE_` values are additionally
+All five above stop server startup if missing. The three `ORBO_INTELLIGENCE_*` values are additionally
 checked as a set, so a partial set is refused as a misconfiguration rather than treated as
-unconfigured.
+unconfigured. Wave 3 retired the legacy names: `INTELLIGENCE_API_URL`, `INTELLIGENCE_GATEWAY_WS_URL`
+and `INTELLIGENCE_API_KEY` still resolve when the `ORBO_` key is unset, so an existing deployment
+keeps booting until its env is migrated. Set the `ORBO_INTELLIGENCE_*` names in new deployments.
 
 The example `KEY_ENCRYPTION_KEY` from `.env.example` is missing in spirit, and is refused the same
 way: in production outright, and under any other `NODE_ENV` whenever the deployment answers beyond
@@ -35,8 +37,9 @@ key is encrypting is readable by whoever holds the value printed in a public rep
 loopback it is allowed with a warning, which is what a laptop wants. Generate one with `openssl
 rand -base64 32`.
 
-`COPILOTKIT_LICENSE_TOKEN` is optional: managed Intelligence issues no licence token, and a
-self-hosted Intelligence that has one sets this and has it forwarded to the runtime.
+`ORBO_INTELLIGENCE_LICENSE_TOKEN` (legacy fallback: `COPILOTKIT_LICENSE_TOKEN`) is optional: managed
+Intelligence issues no licence token, and a self-hosted Intelligence that has one sets this and has
+it forwarded to the runtime.
 
 `ORBO_MANAGED_AGENT_AG_UI_URL` names the Bot in the box: the default endpoint for coworkers created in
 the product. It needs `ORBO_MANAGED_AGENT_TOKEN` beside it, or the server refuses to start. Unset, the
@@ -449,6 +452,30 @@ password. Their directory groups become their ORBO groups, which per-group capab
 and network policies read. Deactivating or deleting someone in the directory ends their sessions,
 deny-lists the address, retires the connector credentials they granted and stops their Bots'
 computers. Reactivating them lifts a deny-list entry SCIM wrote, never one an administrator wrote.
+
+## Wave 4 product surfaces
+
+Brief map of the routes and controls added in Wave 4; each mounts only when its store is present
+on the server (absent stores answer 404/503, never an empty success).
+
+- **Spaces and Pages** — `/api/spaces` (spaces, pages, files with PDF fill/receipt) and
+  `/api/pages` (canonical page lookup). Files live under `/api/spaces/:spaceId/files`.
+- **Finance** — `/api/finance/imports` (CSV upload + categorized summary), `/api/finance/savings-goals`
+  (list/create). Rides the task ledger and goals store.
+- **Research as Work** — `POST /api/research` (sample or live public-web research through the
+  governed plugin transport), `GET /api/research/:taskId`.
+- **Gmail and Calendar connectors** — catalogue entries `gmail` (read + send) and `calendar`
+  (events CRUD) under `/api/plugins`; each person connects their own Google account via the
+  ordinary `user-oauth` consent flow (`/api/plugins/servers/:id/connect`).
+- **Join policy** — `joinPolicy` in enterprise settings (`open` | `approval` | `roster`), checked by
+  `server/src/admin/join.ts` against the allowed-domain list, the roster and `INITIAL_ADMIN_EMAILS`.
+  SCIM-provisioned users are written to the roster.
+- **Backup tooling (D7)** — `scripts/backup.sh [--out DIR] [--keep N] [--env FILE]` writes
+  `orbo.dump`, `env.backup` and `manifest.txt`, rotates timestamped snapshots, and keeps
+  `KEY_ENCRYPTION_KEY` policy in its header. See [backup-restore.md](backup-restore.md).
+- **DSR export and erasure** — `/api/admin/enterprise/people/:userId/dsr` (export) and
+  `POST …/dsr/erase` (`confirmEmail` required; `includeAccount: true` deletes the user row and its
+  cascades — "delete everything"; omit it to erase owned rows only). Audit trail is kept.
 
 ## One Bot handing work to another
 

@@ -1,4 +1,5 @@
 import { Redirect, router } from "expo-router";
+import * as WebBrowser from "expo-web-browser";
 import { useCallback, useState } from "react";
 import { Alert, Button, Pressable, Text, TextInput, View } from "react-native";
 import { api, type PluginConnections, type PluginsPage } from "../../src/api";
@@ -85,9 +86,8 @@ export default function ConnectedAccountsScreen() {
         );
         return;
       }
-      setNotice(
-        `Continue connecting ${serverId} in your browser: ${result.authorizationUrl}`,
-      );
+      await WebBrowser.openBrowserAsync(result.authorizationUrl);
+      setNotice("Finished consenting in the browser? Pull down to refresh.");
     });
   }
   async function clearConsents() {

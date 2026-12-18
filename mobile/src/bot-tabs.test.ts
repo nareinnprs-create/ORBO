@@ -1,11 +1,16 @@
 import { expect, test } from "bun:test";
 import {
+  activityMeta,
   attentionSummary,
   audienceSummary,
+  connectorName,
+  connectorTools,
+  groupBusy,
   needsInput,
   needsOnboarding,
   onboardingRoster,
   reaFamilies,
+  resetLines,
   toggleMember,
 } from "./bot-tabs";
 import { notificationDestination } from "./links";
@@ -82,6 +87,93 @@ test("an audience summary counts people and groups", () => {
       groups: ["eng", "sales"],
     }),
   ).toBe("1 person, 2 groups");
+});
+
+test("reset lines skip empty kinds and pluralize", () => {
+  const plan = {
+    conversations: 1,
+    sharedConversationsKept: 2,
+    memorySources: 0,
+    memories: 3,
+    routines: 0,
+    responsibilities: 0,
+    followUps: 1,
+    formedMemories: 0,
+    backgroundResearch: 0,
+    standingApprovals: 2,
+  };
+  expect(resetLines(plan)).toEqual([
+    "1 conversation",
+    "3 imported memories",
+    "1 scheduled follow-up",
+    "2 standing permissions",
+  ]);
+  expect(
+    resetLines({
+      ...plan,
+      conversations: 0,
+      memories: 0,
+      followUps: 0,
+      standingApprovals: 0,
+    }),
+  ).toEqual([]);
+});
+
+test("activity meta names the kind and state", () => {
+  expect(
+    activityMeta({
+      id: "a",
+      kind: "handoff",
+      title: "Ask Research",
+      detail: null,
+      status: "running",
+      at: "2026-01-01T00:00:00Z",
+      channelId: null,
+      needsYou: false,
+      stoppable: true,
+      cancellable: false,
+    }),
+  ).toBe("Delegated task · running");
+  expect(
+    activityMeta({
+      id: "b",
+      kind: "approval",
+      title: "Send email",
+      detail: "needs a look",
+      status: "waiting",
+      at: "2026-01-01T00:00:00Z",
+      channelId: null,
+      needsYou: true,
+      stoppable: false,
+      cancellable: false,
+    }),
+  ).toBe("Approval · needs you · needs a look");
+});
+
+test("connector tools group by server and strip the vendor prefix", () => {
+  const connectors = connectorTools({
+    tools: [
+      {
+        ref: "notion/notion_search",
+        toolName: "notion_search",
+        description: "",
+      },
+      { ref: "notion/create_page", toolName: "create_page", description: "" },
+      { ref: "google-drive/list_files", description: "" },
+    ],
+    skills: [],
+  });
+  expect([...connectors.keys()]).toEqual(["notion", "google-drive"]);
+  expect(connectors.get("notion")).toEqual(["Search", "create page"]);
+  expect(connectors.get("google-drive")).toEqual(["list files"]);
+  expect(connectorName("google-drive")).toBe("Google Drive");
+});
+
+test("a group is busy while a message is running or queued", () => {
+  expect(groupBusy(undefined)).toBe(false);
+  expect(groupBusy([{ status: "completed" }])).toBe(false);
+  expect(groupBusy([{ status: "completed" }, { status: "queued" }])).toBe(true);
+  expect(groupBusy([{ status: "running" }])).toBe(true);
 });
 
 test("a sign-in request notification opens the private sign-in form", () => {

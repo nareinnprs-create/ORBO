@@ -1,12 +1,12 @@
-import {
-  type ReactFrontendTool,
-  useCopilotKit,
-  useFrontendTool as useSDKFrontendTool,
-} from "@copilotkit/react-core/v2";
 import { useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { InlineApproval } from "@/components/approvals/inline-approval";
 import { tryClient } from "@/lib/client";
+import {
+  type ReactFrontendTool,
+  useCopilotKit,
+  useFrontendTool as useSDKFrontendTool,
+} from "@/lib/client-runtime";
 import { useActiveBotHolder } from "./active-bot";
 import { frontendApprovalSnapshot } from "./approval-context";
 

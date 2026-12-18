@@ -1,5 +1,4 @@
 import type { Message } from "@ag-ui/core";
-import type { Attachment } from "@copilotkit/react-core/v2";
 import {
   type ReactNode,
   useCallback,
@@ -19,6 +18,7 @@ import {
   reduceQueue,
 } from "@/components/channels/composer";
 import { attachmentUrl } from "@/lib/channels/attachments";
+import type { Attachment } from "@/lib/client-runtime";
 import { newId } from "../../lib/new-id";
 
 export function ConversationView({

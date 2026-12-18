@@ -1,9 +1,4 @@
 import {
-  type Attachment,
-  type AttachmentsConfig,
-  useAttachments,
-} from "@copilotkit/react-core/v2";
-import {
   IconArrowUp,
   IconPlayerStopFilled,
   IconPlus,
@@ -35,6 +30,11 @@ import {
   mediaTypeOf,
   shouldClaimPaste,
 } from "@/lib/channels/attachments";
+import {
+  type Attachment,
+  type AttachmentsConfig,
+  useAttachments,
+} from "@/lib/client-runtime";
 import { newId } from "@/lib/new-id";
 import { cn } from "@/lib/utils";
 import { Button } from "../../ui/button";
@@ -118,6 +118,72 @@ const MAX_HEIGHT_PX = 220;
  */
 const COMPACT_MIN_HEIGHT_PX = 19;
 const COMPACT_MAX_HEIGHT_PX = 96;
+
+/**
+ * WHETHER A CLIPBOARD IMAGE IS MERELY A RENDERING OF TEXT THAT CAME WITH IT, RATHER THAN THE
+ * SELECTION ITSELF.
+ *
+ * `shouldClaimPaste` gives text the win for the pastes our capture listener sees, but a source that
+ * puts an image on the clipboard alongside its text and is NOT Microsoft Office — Google Sheets,
+ * Apple Numbers — is declined by us and then reaches `PromptArea`, whose Office-only fingerprint
+ * rule takes its image branch and calls `onImagePaste`. By the time that call lands the event is
+ * gone, so this reads the live clipboard again: table markup in the `text/html` (which is how both
+ * spreadsheets serialize a copied range) or a plain-text grid (tab-separated columns, or several
+ * newline-separated lines) means the image accompanies the selection and the text must win.
+ *
+ * A screenshot has no text at all, and a copied web image carries a URL — one line, no tabs — so
+ * neither is swallowed by this rule.
+ */
+const TABLE_HTML = /<table[\s>]/i;
+
+/**
+ * The text a clipboard item carries for one MIME type.
+ *
+ * The installed DOM typings say `getType` returns a `Blob` synchronously; the async Clipboard API
+ * in every browser that has `read()` returns a `Promise<Blob>`. Both are accepted here — awaiting
+ * a non-promise is a no-op — so the helper works against the typings and the real browser.
+ */
+async function clipboardItemText(
+  item: ClipboardItem,
+  type: string,
+): Promise<string> {
+  const value = item.getType(type) as unknown;
+  if (typeof value === "string") {
+    return value;
+  }
+  const blob = await value;
+  return blob instanceof Blob ? blob.text() : String(blob);
+}
+
+async function readAccompanyingText(): Promise<string | null> {
+  const clipboard = navigator.clipboard;
+  if (!clipboard?.read) {
+    return null;
+  }
+  try {
+    const items = await clipboard.read();
+    let plain = "";
+    let table = false;
+    for (const item of items) {
+      const { types } = item;
+      if (types.includes("text/html")) {
+        table = TABLE_HTML.test(await clipboardItemText(item, "text/html"));
+      }
+      if (types.includes("text/plain")) {
+        plain = await clipboardItemText(item, "text/plain");
+      }
+    }
+    if (
+      plain.length > 0 &&
+      (table || plain.includes("\t") || plain.includes("\n"))
+    ) {
+      return plain;
+    }
+  } catch {
+    // A denied read or an unsupported getType leaves the image as the selection, as before.
+  }
+  return null;
+}
 
 export type ComposerProps = {
   className?: string;
@@ -749,6 +815,13 @@ export function Composer({
    * — but it does not make the spreadsheet case right, and this does not claim it does. See
    * `shouldClaimPaste` in `shared/attachments.ts` for the rule and for why it is being kept.
    *
+   * THE DEFECT IS CLOSED HERE, BY READING THE CLIPBOARD AGAIN. A declined paste reaches PromptArea
+   * with the event already gone, so this asks the live clipboard whether the image accompanies
+   * text (see `readAccompanyingText`). When it does, the image is NOT staged and the text
+   * is put into the box through PromptArea's own handle, which replaces what the image branch
+   * would otherwise have inserted — nothing — so a Google Sheets or Numbers cell pastes as its
+   * text and attaches nothing. When the clipboard cannot be read, the image is staged as before.
+   *
    * Routing it into `stageFiles` means the file arrives by the same door as the picker and the
    * drop, so it is screened, capped and refused in the same words.
    *
@@ -759,7 +832,13 @@ export function Composer({
    */
   const stagePastedImage = useCallback(
     (file: File) => {
-      void stageFiles([file]);
+      void readAccompanyingText().then((plain) => {
+        if (plain === null) {
+          void stageFiles([file]);
+          return;
+        }
+        promptAreaRef.current?.appendText(plain);
+      });
     },
     [stageFiles],
   );

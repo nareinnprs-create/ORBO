@@ -1,11 +1,4 @@
 import type { Message } from "@ag-ui/core";
-import {
-  type Attachment,
-  CopilotChatConfigurationProvider,
-  UseAgentUpdate,
-  useAgent,
-  useCopilotKit,
-} from "@copilotkit/react-core/v2";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { attachmentModality } from "@/components/channels/chat-messages";
@@ -29,6 +22,13 @@ import {
   type ChannelSummary,
   channelKeys,
 } from "@/lib/channels/queries";
+import {
+  type Attachment,
+  CopilotChatConfigurationProvider,
+  UseAgentUpdate,
+  useAgent,
+  useCopilotKit,
+} from "@/lib/client-runtime";
 import { useActiveBot } from "@/lib/copilot/active-bot";
 import { observeApprovalAgent } from "@/lib/copilot/approval-context";
 import { ConversationProvider } from "@/lib/copilot/conversation";

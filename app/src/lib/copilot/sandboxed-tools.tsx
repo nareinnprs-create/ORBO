@@ -1,12 +1,12 @@
-import {
-  OpenGenerativeUIActivityRenderer,
-  useFrontendTool,
-} from "@copilotkit/react-core/v2";
 import { useQuery } from "@tanstack/react-query";
 import { useCallback, useState } from "react";
 import * as z from "zod";
 import { ToolLine } from "@/components/channels/tool-line";
 import { RefusedCard } from "@/components/gallery/refused";
+import {
+  OpenGenerativeUIActivityRenderer,
+  useFrontendTool,
+} from "@/lib/client-runtime";
 import {
   agentComponentsQueryOptions,
   decideComponent,

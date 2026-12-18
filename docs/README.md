@@ -3,7 +3,9 @@
 Start with the root [README](../README.md), then use these references:
 
 - [Architecture](architecture.md): services, ports, browser governance, computers, components, plugins, knowledge, and security boundaries.
-- [Configuration](configuration.md): environment variables and tenant package YAML.
+- [Configuration](configuration.md): environment variables and tenant package YAML, including the
+  `ORBO_INTELLIGENCE_*` contract (legacy `INTELLIGENCE_*` fallback) and the Wave 4 surfaces
+  (Spaces/Pages, Finance, Research, Gmail/Calendar connectors, join policy, backup, DSR).
 - [Development](development.md): local setup, migrations, ports, and quality checks.
 - [Coworkers](coworkers.md): durable Bot profiles, channels, visibility, deletion, and external AG-UI registration.
 - [Routines](routines.md): standing instructions a Bot runs on a schedule, the worker that fires them, and who they run as.
@@ -16,6 +18,7 @@ Start with the root [README](../README.md), then use these references:
 - [Deployment](deployment.md): the container, what is in the image, minimum sizes, and the platform notes.
 - [Rollout](rollout.md): taking a deployment from running to company-wide — access, model gateway, pilot, and the owner decisions; [Employee quickstart](employee-quickstart.md): the one page sent to every employee.
 - [Backup and restore](backup-restore.md): `scripts/backup.sh`, rotation, automation, and the `KEY_ENCRYPTION_KEY` policy.
+- [Mobile parity](planning/mobile-parity.md): what the Expo shell covers versus the web app.
 - [Kubernetes](../deploy/charts/orbo-diya/README.md): the Helm chart, what a cluster needs before it, and the values that differ per cloud.
 - [Releasing](releasing.md): how a release is proposed, reviewed and published.
 - [Windows desktop signing](windows-signing.md): protected Azure Key Vault signing and verification of the app and NSIS installer.

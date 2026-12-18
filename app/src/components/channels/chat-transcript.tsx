@@ -1,9 +1,4 @@
 import type { ActivityMessage, Message } from "@ag-ui/core";
-import type { Attachment } from "@copilotkit/react-core/v2";
-import {
-  useRenderActivityMessage,
-  useRenderToolCall,
-} from "@copilotkit/react-core/v2";
 import {
   IconAlertTriangle,
   IconBox,
@@ -50,6 +45,11 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { attachmentUrl } from "@/lib/channels/attachments";
 import { readResponsibilityTurn } from "@/lib/channels/responsibility-turn";
 import { readFiring } from "@/lib/channels/routine-firing";
+import type { Attachment } from "@/lib/client-runtime";
+import {
+  useRenderActivityMessage,
+  useRenderToolCall,
+} from "@/lib/client-runtime";
 import { markdownComponents } from "@/lib/markdown";
 import { EASE_OUT, ENTRANCE_SECONDS } from "@/lib/motion";
 import { readToolName } from "@/lib/plugins/tool-name";

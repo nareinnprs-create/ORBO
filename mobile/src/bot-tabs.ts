@@ -1,4 +1,12 @@
-import type { Bot, PluginTool, Routine } from "./api";
+import type {
+  ActivityItem,
+  ActivityKind,
+  Bot,
+  GrantedPlugins,
+  PluginTool,
+  ResetPlan,
+  Routine,
+} from "./api";
 
 /** One family of REA tools: the prefix before the first underscore. */
 export const reaFamily = (toolName: string) =>
@@ -121,3 +129,75 @@ export function audienceSummary(
   ].filter(Boolean);
   return parts.length ? parts.join(", ") : "Specific people or groups";
 }
+
+/** What a Bot reset would delete, in the words the notice reads, skipping empty kinds. */
+export function resetLines(plan: ResetPlan): string[] {
+  const lines: [number, string, string][] = [
+    [plan.conversations, "conversation", "conversations"],
+    [plan.memorySources, "memory source", "memory sources"],
+    [plan.memories, "imported memory", "imported memories"],
+    [plan.routines, "routine", "routines"],
+    [plan.responsibilities, "responsibility", "responsibilities"],
+    [plan.followUps, "scheduled follow-up", "scheduled follow-ups"],
+    [plan.formedMemories, "memory it formed", "memories it formed"],
+    [plan.backgroundResearch, "background research", "background research"],
+    [plan.standingApprovals, "standing permission", "standing permissions"],
+  ];
+  return lines
+    .filter(([count]) => count > 0)
+    .map(([count, one, many]) => `${count} ${count === 1 ? one : many}`);
+}
+
+export const ACTIVITY_KIND_LABELS: Record<ActivityKind, string> = {
+  routine: "Routine",
+  responsibility: "Responsibility",
+  handoff: "Delegated task",
+  approval: "Approval",
+  question: "Question",
+  follow_up: "Follow-up",
+};
+
+/** The one line under an Activity title: kind, state and optional detail. */
+export function activityMeta(item: ActivityItem) {
+  return [
+    ACTIVITY_KIND_LABELS[item.kind],
+    item.needsYou ? "needs you" : item.status,
+    item.detail,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+/** "google-drive" as "Google Drive". */
+export const connectorName = (key: string) =>
+  key
+    .split(/[-_]/)
+    .filter(Boolean)
+    .map((word) => word[0]?.toUpperCase() + word.slice(1))
+    .join(" ");
+
+/** Connector key → the tool names this Bot holds on it, vendor prefix stripped. */
+export function connectorTools(plugins: GrantedPlugins) {
+  const connectors = new Map<string, string[]>();
+  for (const tool of plugins.tools) {
+    const key = tool.ref.split("/")[0] ?? tool.ref;
+    // `toolName` is the server's tool name when it sends one; otherwise the ref after the server.
+    const name = tool.toolName || tool.ref.split("/").slice(1).join("/");
+    let label = name.replace(/_/g, " ");
+    const prefix = `${key.toLowerCase()} `;
+    if (label.toLowerCase().startsWith(prefix)) {
+      const rest = label.slice(prefix.length);
+      label = rest ? rest[0]?.toUpperCase() + rest.slice(1) : label;
+    }
+    connectors.set(key, [...(connectors.get(key) ?? []), label]);
+  }
+  return connectors;
+}
+
+/** Whether a group transcript still has a message being answered or queued. */
+export const groupBusy = (
+  messages: readonly { status: string }[] | undefined,
+) =>
+  (messages ?? []).some(
+    (message) => message.status === "running" || message.status === "queued",
+  );

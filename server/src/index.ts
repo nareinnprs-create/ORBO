@@ -1,7 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { AbstractAgent } from "@ag-ui/client";
-import { IntelligenceAgentRunner } from "@copilotkit/runtime/v2";
 import { serve } from "bun";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
@@ -146,6 +145,7 @@ import {
   runtimeModelForEnvironment,
   type ToolSelection,
 } from "./copilot";
+import { IntelligenceAgentRunner } from "./copilot-layer/run-driver";
 import { OrboIntelligence } from "./copilot-layer/thread-store";
 import {
   createCredentialAdminService,
@@ -1731,10 +1731,9 @@ const routineIntelligence = observeIntelligenceAuthentication(
     apiKey: config.runtime.intelligence.apiKey,
   }),
 );
-const routineAgentRunner = new IntelligenceAgentRunner({
-  url: routineIntelligence.ɵgetRunnerWsUrl(),
-  authToken: routineIntelligence.ɵgetRunnerAuthToken(),
-});
+// In-memory: the headless turn runs the agent in this process and the transcript is persisted by
+// the platform's own thread store, not by a gateway socket the server would have to own.
+const routineAgentRunner = new IntelligenceAgentRunner({ inMemory: true });
 
 const routineRunner = createRoutineRunner({
   routineStore,
@@ -2812,12 +2811,8 @@ if (config.handoff.maxDepth > 0 && config.handoff.maxPerRun > 0) {
       // to its channel by the store; a scratch thread maps to none and signals nowhere.
       setBusy: (input) => channelStore.signalBusy(input.threadId, input.busy),
       newRunId: () => randomUUID(),
-      // The same address and the same token the runtime uses. Assembling either from configuration
-      // produced a runner every join was refused for, because the thread's active run is a lock the
-      // platform issues rather than something an API key can claim.
-      runner: new IntelligenceAgentRunner(
-        copilotRuntime.runnerConnection(),
-      ) as never,
+      // The hop's turn runs in this process, like every headless turn.
+      runner: new IntelligenceAgentRunner({ inMemory: true }) as never,
     }),
   });
 

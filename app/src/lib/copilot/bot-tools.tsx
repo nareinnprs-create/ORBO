@@ -1,4 +1,3 @@
-import { useFrontendTool, useHumanInTheLoop } from "@copilotkit/react-core/v2";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 import { z } from "zod";
@@ -21,6 +20,7 @@ import {
   proposedBotSchema,
 } from "@/lib/agents/proposal";
 import { agentListQueryOptions } from "@/lib/agents/queries";
+import { useFrontendTool, useHumanInTheLoop } from "@/lib/client-runtime";
 import { useDeclaredBotId } from "@/lib/copilot/active-bot";
 import { grantPlugin, invalidatePlugins } from "@/lib/plugins/mutations";
 import { agentPluginsQueryOptions } from "@/lib/plugins/queries";

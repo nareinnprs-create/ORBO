@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { usageFromStream } from "../src/admin/gate";
 import {
   decideJoin,
@@ -143,5 +144,16 @@ describe("backup script (D7)", () => {
     expect(script).toContain('rm -rf "$TARGET"');
     // Rotation is limited to timestamp-named directories under the backup root.
     expect(script).toContain("grep -E '^[0-9]{8}T[0-9]{6}Z$'");
+  });
+
+  test("script passes bash -n syntax check", () => {
+    // Skip hosts without bash; on Windows the inbox WSL stub is not a shell that runs a script.
+    if (process.platform === "win32") return;
+    const bash = Bun.which("bash");
+    if (!bash) return;
+    const result = Bun.spawnSync([bash, "-n", "scripts/backup.sh"], {
+      cwd: fileURLToPath(new URL("../..", import.meta.url)),
+    });
+    expect(result.exitCode).toBe(0);
   });
 });

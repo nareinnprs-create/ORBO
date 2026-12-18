@@ -215,14 +215,15 @@ describe("wave 4 governance routes", () => {
     expect((await request("/api/admin/enterprise/people/u1/dsr")).status).toBe(
       503,
     );
-    expect(
-      (
-        await request(
-          "/api/admin/enterprise/people/u1/dsr/erase",
-          json("POST", {}),
-        )
-      ).status,
-    ).toBe(503);
+    const erase = await request(
+      "/api/admin/enterprise/people/u1/dsr/erase",
+      json("POST", {}),
+    );
+    expect(erase.status).toBe(503);
+    const payload = (await erase.json()) as { error?: string; hint?: string };
+    expect(payload.error).toContain("erasure");
+    expect(payload.hint).toContain("includeAccount: true");
+    expect(payload.hint).toContain("delete everything");
   });
 });
 

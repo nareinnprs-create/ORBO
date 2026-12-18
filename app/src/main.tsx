@@ -6,7 +6,7 @@ import { AppErrorBoundary } from "./components/app-error-boundary";
 import { onSessionExpired } from "./lib/auth/session-expiry";
 import { queryClient } from "./query-client";
 import { router } from "./router";
-import "@copilotkit/react-core/v2/styles.css";
+import "@/lib/client-runtime/styles.css";
 import "./styles.css";
 
 /*

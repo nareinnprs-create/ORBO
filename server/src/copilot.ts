@@ -1,7 +1,5 @@
 import type { BaseEvent, Message, RunAgentInput } from "@ag-ui/client";
 import { AbstractAgent, HttpAgent } from "@ag-ui/client";
-import type { BuiltInAgentConfiguration } from "@copilotkit/runtime/v2";
-import { BuiltInAgent, IntelligenceAgentRunner } from "@copilotkit/runtime/v2";
 import type { Observable } from "rxjs";
 import { defer, finalize, from, fromEvent, switchMap, takeUntil } from "rxjs";
 import { z } from "zod";
@@ -32,6 +30,11 @@ import {
 import type { AgentFetch, StallGuard } from "./channels/stall-guard";
 import { HeadlessToolsMiddleware } from "./computer/headless-tools";
 import type { DeploymentConfig } from "./config";
+import {
+  AgentLoopAgent,
+  type AgentLoopConfig,
+} from "./copilot-layer/agent-loop";
+import { IntelligenceAgentRunner } from "./copilot-layer/run-driver";
 import { mountRuntimeHttp } from "./copilot-layer/runtime-http";
 import { OrboIntelligence } from "./copilot-layer/thread-store";
 import { observeModelConnection } from "./desktop-connection-failure";
@@ -372,7 +375,7 @@ export function builtInAgentConfiguration(
   standingInstructions?: string | null,
   planModel?: PlanModel,
   learnedSkills?: LearnedSkillInvocation,
-): BuiltInAgentConfiguration {
+): AgentLoopConfig {
   if (!apiKey && !planModel) {
     return {
       type: "custom",
@@ -1601,12 +1604,12 @@ class CloningRemoteAgent extends AbstractAgent {
  * `interruptId` AFTER converting the messages, so a call that a resume is about to answer must
  * survive this pass or the appended result lands on nothing.
  */
-class BuiltInAgentWithSaneHistory extends BuiltInAgent {
+class BuiltInAgentWithSaneHistory extends AgentLoopAgent {
   /**
    * The configuration, held a second time because the base class keeps its own copy private and
    * {@link clone} has to build another one of THIS class rather than of the base.
    */
-  private readonly configuration: BuiltInAgentConfiguration;
+  private readonly configuration: AgentLoopConfig;
   /**
    * How this Bot's attached files are inlined, or absent to leave them alone.
    *
@@ -1622,7 +1625,7 @@ class BuiltInAgentWithSaneHistory extends BuiltInAgent {
   private readonly markAttachmentsSent: MarkAttachmentsSent | undefined;
 
   constructor(
-    configuration: BuiltInAgentConfiguration,
+    configuration: AgentLoopConfig,
     loadAttachment?: LoadAttachment,
     markAttachmentsSent?: MarkAttachmentsSent,
   ) {
@@ -1632,12 +1635,19 @@ class BuiltInAgentWithSaneHistory extends BuiltInAgent {
     this.markAttachmentsSent = markAttachmentsSent;
   }
 
-  run(input: RunAgentInput): Observable<BaseEvent> {
+  override run(
+    input: RunAgentInput,
+    next?: AbstractAgent,
+  ): Observable<BaseEvent> {
     const answeredByResume = new Set(
       (input.resume ?? []).map((entry) => entry.interruptId),
     );
     const history = sanitizeSeededHistory(input.messages, answeredByResume);
     const load = this.loadAttachment;
+    // `next` is present when the AG-UI middleware chain runs; the innermost link is this agent's
+    // own turn (no middleware), which is what `super.run(input)` reaches through the chain.
+    const runLoop = (loopInput: RunAgentInput) =>
+      next ? super.run(loopInput, next) : super.run(loopInput);
     /*
      * ALONGSIDE THE GUARD ABOVE, NOT INSTEAD OF IT. One drops a conversation the model provider is
      * going to refuse; this replaces the stored reference a person's attachment arrives as with the
@@ -1649,7 +1659,7 @@ class BuiltInAgentWithSaneHistory extends BuiltInAgent {
      */
     if (!load)
       return nativeApprovalRun({ ...input, messages: history }, () =>
-        observeModelConnection(super.run({ ...input, messages: history })),
+        observeModelConnection(runLoop({ ...input, messages: history })),
       );
     /*
      * Deferred, because `run` has to answer with a stream straight away and reading the bytes is a
@@ -1668,7 +1678,7 @@ class BuiltInAgentWithSaneHistory extends BuiltInAgent {
       ).pipe(
         switchMap((messages) =>
           nativeApprovalRun({ ...input, messages }, () =>
-            observeModelConnection(super.run({ ...input, messages })),
+            observeModelConnection(runLoop({ ...input, messages })),
           ),
         ),
       ),
@@ -1685,16 +1695,16 @@ class BuiltInAgentWithSaneHistory extends BuiltInAgent {
    * private. Nothing registers middleware on a built-in Bot today, and this is here so that the day
    * something does, it is not lost in a clone.
    */
-  clone(): BuiltInAgentWithSaneHistory {
+  override clone(): BuiltInAgentWithSaneHistory {
     const cloned = new BuiltInAgentWithSaneHistory(
       this.configuration,
       this.loadAttachment,
       this.markAttachmentsSent,
     );
-    type WithMiddlewares = { middlewares: unknown[] };
-    (cloned as unknown as WithMiddlewares).middlewares = [
-      ...(this as unknown as WithMiddlewares).middlewares,
-    ];
+    cloned.threadId = this.threadId;
+    cloned.setState({ ...this.state });
+    cloned.setMessages(this.messages);
+    cloned.pendingInterrupts = [...this.pendingInterrupts];
     return cloned;
   }
 }
@@ -2117,12 +2127,10 @@ export function mountCopilotRuntime(
   /*
    * Wave 3: the third-party CopilotRuntime wrapper is gone. The pieces it supplied are now ours:
    * the thread-store client above, the runtime HTTP surface (copilot-layer/runtime-http.ts), and
-   * the gateway runner below (still the SDK's runner until module 5 replaces it).
+   * the run driver below (copilot-layer/run-driver.ts). The driver runs in memory: the browser
+   * watches the thread through the Intelligence realtime plane, not a gateway socket owned here.
    */
-  const runtimeRunner = new IntelligenceAgentRunner({
-    url: intelligenceClient.ɵgetRunnerWsUrl(),
-    authToken: intelligenceClient.ɵgetRunnerAuthToken(),
-  });
+  const runtimeRunner = new IntelligenceAgentRunner({ inMemory: true });
 
   const agentsForRequest = createRequestAgents(identifyActor, resolver);
 

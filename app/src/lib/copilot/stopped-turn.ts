@@ -1,5 +1,5 @@
-import { useAgent } from "@copilotkit/react-core/v2";
 import { useEffect, useState } from "react";
+import { useAgent } from "@/lib/client-runtime";
 
 /**
  * Why the last turn ended without an answer, for a surface that has to say so itself.

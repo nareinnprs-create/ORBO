@@ -1,4 +1,3 @@
-import type { Attachment } from "@copilotkit/react-core/v2";
 import {
   getChipsByTrigger,
   isSegmentsEmpty,
@@ -7,6 +6,7 @@ import {
   segmentsToPlainText,
   text,
 } from "prompt-area/helpers";
+import type { Attachment } from "@/lib/client-runtime";
 
 /**
  * Pure boundary between prompt-area segments and ORBO's message draft model.

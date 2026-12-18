@@ -1,6 +1,6 @@
-import { useRenderTool } from "@copilotkit/react-core/v2";
 import { z } from "zod";
 import { ToolLine } from "@/components/channels/tool-line";
+import { useRenderTool } from "@/lib/client-runtime";
 import { PUT_TO } from "@/lib/copilot/markers";
 import { saidItWentAhead } from "@/lib/plugins/tool-result";
 

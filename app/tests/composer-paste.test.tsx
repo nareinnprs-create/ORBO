@@ -73,9 +73,11 @@ beforeEach(() => {
 function clipboard({
   files = [],
   text = "",
+  html = "",
 }: {
   files?: File[];
   text?: string;
+  html?: string;
 }) {
   return {
     files,
@@ -84,10 +86,72 @@ function clipboard({
       type: file.type,
       getAsFile: () => file,
     })),
-    types: [...(files.length > 0 ? ["Files"] : []), "text/plain"],
-    getData: (type: string) => (type === "text/plain" ? text : ""),
+    types: [
+      ...(files.length > 0 ? ["Files"] : []),
+      ...(html ? ["text/html"] : []),
+      "text/plain",
+    ],
+    getData: (type: string) =>
+      type === "text/plain" ? text : type === "text/html" ? html : "",
   };
 }
+
+/**
+ * A stand-in for `navigator.clipboard.read()`, which the composer asks on the
+ * `onImagePaste` path to tell a spreadsheet's text from a screenshot. Returns a
+ * restore function so `afterEach` can put the descriptor back.
+ */
+function stubAsyncClipboard({
+  plain = "",
+  html = "",
+}: {
+  plain?: string;
+  html?: string;
+}) {
+  const descriptor = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+  const items = [
+    ...(html
+      ? [
+          {
+            types: ["text/html"],
+            getType: async () => html,
+          },
+        ]
+      : []),
+    ...(plain
+      ? [
+          {
+            types: ["text/plain"],
+            getType: async () => plain,
+          },
+        ]
+      : []),
+  ];
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: { read: async () => items },
+  });
+  return () => {
+    if (descriptor) {
+      Object.defineProperty(navigator, "clipboard", descriptor);
+    } else {
+      delete (navigator as { clipboard?: unknown }).clipboard;
+    }
+  };
+}
+
+const originalAsyncClipboard = Object.getOwnPropertyDescriptor(
+  navigator,
+  "clipboard",
+);
+
+afterEach(() => {
+  if (originalAsyncClipboard) {
+    Object.defineProperty(navigator, "clipboard", originalAsyncClipboard);
+  } else {
+    delete (navigator as { clipboard?: unknown }).clipboard;
+  }
+});
 
 /** The editor inside the composer: the element a paste actually lands on. */
 function editorOf(container: HTMLElement): HTMLElement {
@@ -423,6 +487,93 @@ test("a compact composer stages an image pasted alongside text", async () => {
     expect(view.queryByLabelText("Remove chart.png")).not.toBeNull(),
   );
   expect(uploads).toEqual(["chart.png"]);
+});
+
+/**
+ * GOOGLE SHEETS AND NUMBERS: THE IMAGE IS A RENDERING OF THE SELECTION, NOT THE SELECTION.
+ *
+ * These sources put an `image/png` on the clipboard alongside `text/plain` + `text/html` without
+ * the Microsoft Office fingerprints, so `shouldClaimPaste` declines (text wins) and PromptArea's
+ * own rule takes its image branch and calls `onImagePaste` — the text was never typed and the
+ * image was staged. The composer now reads the live clipboard there: table markup in the HTML or
+ * a plain-text grid means the text wins and the image is not staged.
+ *
+ * Only the compact branch is exercised here; both branches pass the same `stagePastedImage`.
+ */
+test("a spreadsheet paste (table HTML + text + image) types the text and stages nothing", async () => {
+  const restore = stubAsyncClipboard({
+    plain: "Item\tQ3\nWidget\t7",
+    html: "<table><tr><td>Item</td><td>Q3</td></tr><tr><td>Widget</td><td>7</td></tr></table>",
+  });
+  try {
+    const { container } = render(
+      <Composer channelId="channel-1" compact onSubmit={() => {}} />,
+    );
+
+    pasteInto(
+      container,
+      clipboard({
+        files: [new File(["png"], "cell.png", { type: "image/png" })],
+        text: "Item\tQ3\nWidget\t7",
+        html: "<table><tr><td>Item</td><td>Q3</td></tr><tr><td>Widget</td><td>7</td></tr></table>",
+      }),
+    );
+
+    await waitFor(() => expect(typedText(container)).toContain("Widget\t7"));
+    expect(uploads).toEqual([]);
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+  } finally {
+    restore();
+  }
+});
+
+test("a spreadsheet paste with a plain-text grid and no table markup still types the text", async () => {
+  const restore = stubAsyncClipboard({ plain: "Item\tQ3\nWidget\t7" });
+  try {
+    const { container } = render(
+      <Composer channelId="channel-1" compact onSubmit={() => {}} />,
+    );
+
+    pasteInto(
+      container,
+      clipboard({
+        files: [new File(["png"], "grid.png", { type: "image/png" })],
+        text: "Item\tQ3\nWidget\t7",
+      }),
+    );
+
+    await waitFor(() => expect(typedText(container)).toContain("Item\tQ3"));
+    expect(uploads).toEqual([]);
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+  } finally {
+    restore();
+  }
+});
+
+test("an image with a one-line caption still stages the image and types nothing", async () => {
+  // Not a grid and not a table: a screenshot tool that puts a caption on the clipboard alongside
+  // its image stays an attachment, as before. Without the async clipboard stub the composer
+  // cannot read text at all, which is the other half of the fallback.
+  const restore = stubAsyncClipboard({ plain: "Q3 revenue" });
+  try {
+    const view = render(
+      <Composer channelId="channel-1" compact onSubmit={() => {}} />,
+    );
+
+    pasteInto(
+      view.container,
+      clipboard({
+        files: [new File(["png"], "chart.png", { type: "image/png" })],
+        text: "Q3 revenue",
+      }),
+    );
+
+    await uploaded(view, "chart.png");
+    expect(uploads).toEqual(["chart.png"]);
+    expect(typedText(view.container)).toBe("");
+  } finally {
+    restore();
+  }
 });
 
 /**

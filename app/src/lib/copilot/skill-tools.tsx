@@ -1,9 +1,9 @@
-import { useFrontendTool, useHumanInTheLoop } from "@copilotkit/react-core/v2";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 import { z } from "zod";
 import { ProposedSkillCard } from "@/components/skills/proposed-skill";
 import { currentUserQueryOptions } from "@/lib/auth/queries";
+import { useFrontendTool, useHumanInTheLoop } from "@/lib/client-runtime";
 import { useDeclaredBotId } from "@/lib/copilot/active-bot";
 import { saveSkillMutationOptions } from "@/lib/plugins/mutations";
 import {

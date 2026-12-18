@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { BuiltInAgent } from "@copilotkit/runtime/v2";
 import { createActorAgentResolver } from "../src/agents/agent-resolver";
 import type { AuditInitiator } from "../src/audit";
+import { AgentLoopAgent } from "../src/copilot-layer/agent-loop";
 
 describe("actor-scoped agent resolver", () => {
   test("builds only the addressed coworker and carries the headless initiator and depth", async () => {
@@ -90,8 +90,8 @@ describe("actor-scoped agent resolver", () => {
     const risk = await resolver.resolveAgentForActor(actor, "risk");
 
     expect(seenActorIds).toEqual(["u1", "u1"]);
-    expect(visibleAgents.risk).toBeInstanceOf(BuiltInAgent);
-    expect(risk).toBeInstanceOf(BuiltInAgent);
+    expect(visibleAgents.risk).toBeInstanceOf(AgentLoopAgent);
+    expect(risk).toBeInstanceOf(AgentLoopAgent);
   });
 
   test("rejects an agent absent from the actor's visible map", async () => {

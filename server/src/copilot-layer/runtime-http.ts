@@ -16,6 +16,7 @@ import type { BaseEvent, Message, RunAgentInput } from "@ag-ui/client";
 import { EventType } from "@ag-ui/client";
 import { RunAgentInputSchema } from "@ag-ui/core/schemas";
 import { Hono } from "hono";
+import { DEFAULT_LOCK_TTL_SECONDS, holdRunLock } from "./run-lock";
 import type { ThreadSummary } from "./thread-store";
 import { type OrboIntelligence, ThreadStoreRequestError } from "./thread-store";
 
@@ -501,46 +502,24 @@ export function createRuntimeHttpHandler(options: RuntimeHttpOptions) {
         return errorJson("Thread history lookup failed", 502);
       }
     }
-    const ttlSeconds = held.ttlSeconds ?? 20;
-    const heartbeat = setInterval(
-      () => {
-        void intelligence
-          .ɵrenewThreadLock({
-            threadId: canonicalThreadId,
-            runId: canonicalRunId,
-            ttlSeconds,
-          })
-          .then(
-            (response) => {
-              if (response?.status === "completed") clearInterval(heartbeat);
-            },
-            (error) => {
-              console.error("Failed to renew thread lock:", error);
-              clearInterval(heartbeat);
-              agent.abortRun?.();
-            },
-          );
+    const ttlSeconds = held.ttlSeconds ?? DEFAULT_LOCK_TTL_SECONDS;
+    const lock = holdRunLock({
+      threadId: canonicalThreadId,
+      runId: canonicalRunId,
+      ttlSeconds,
+      renew: (identity) => intelligence.ɵrenewThreadLock(identity),
+      release: (identity) => intelligence.ɵcleanupThreadLock(identity),
+      onLost: (error) => {
+        console.error("Failed to renew thread lock:", error);
+        agent.abortRun?.();
       },
-      Math.max(1_000, ttlSeconds * 750),
-    );
-    heartbeat.unref?.();
+    });
 
     agent.setMessages?.(input.messages);
     agent.setState?.(input.state);
     agent.threadId = canonicalThreadId;
 
-    let cleanup: Promise<void> | undefined;
-    const cleanupLock = (reason: string) => {
-      cleanup ??= intelligence
-        .ɵcleanupThreadLock({
-          threadId: canonicalThreadId,
-          runId: canonicalRunId,
-        })
-        .catch((error) =>
-          console.error("Failed to cleanup thread lock:", reason, error),
-        );
-      return cleanup;
-    };
+    const cleanupLock = (reason: string) => lock.release(reason);
 
     let runStarted = false;
     let startupError: string | undefined;
@@ -564,12 +543,10 @@ export function createRuntimeHttpHandler(options: RuntimeHttpOptions) {
               "message" in event && typeof event.message === "string"
                 ? event.message
                 : "Runner failed before the run started";
-            clearInterval(heartbeat);
             void cleanupLock("runner-start-failed");
           }
         },
         error: (error) => {
-          clearInterval(heartbeat);
           if (!runStarted) {
             startupError =
               error instanceof Error ? error.message : String(error);
@@ -578,12 +555,10 @@ export function createRuntimeHttpHandler(options: RuntimeHttpOptions) {
           console.error("Error running agent:", error);
         },
         complete: () => {
-          clearInterval(heartbeat);
           void cleanupLock("runner-complete");
         },
       });
     } catch (error) {
-      clearInterval(heartbeat);
       await cleanupLock("runner-start-threw");
       return json(
         {

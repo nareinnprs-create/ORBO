@@ -6,10 +6,10 @@ import {
   expect,
   test,
 } from "bun:test";
-import type { Attachment } from "@copilotkit/react-core/v2";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { Composer } from "@/components/channels/composer/composer";
+import type { Attachment } from "@/lib/client-runtime";
 import { settleReactWork } from "./settle-react-work";
 
 /**

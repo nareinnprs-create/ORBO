@@ -1,5 +1,5 @@
-import type { useFrontendTool } from "@copilotkit/react-core/v2";
 import type { ReactElement } from "react";
+import type { useFrontendTool } from "@/lib/client-runtime";
 
 /**
  * Discover gallery components from files that export `GALLERY`; deployment state owns publication,

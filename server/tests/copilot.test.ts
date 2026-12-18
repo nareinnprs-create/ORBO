@@ -4,7 +4,6 @@ import { fileURLToPath } from "node:url";
 import type { AbstractAgent, RunAgentInput } from "@ag-ui/client";
 import { HttpAgent } from "@ag-ui/client";
 import { LLMock } from "@copilotkit/aimock";
-import { BuiltInAgent } from "@copilotkit/runtime/v2";
 import { EMPTY, lastValueFrom } from "rxjs";
 import { z } from "zod";
 import { PROVENANCE_GUIDANCE } from "../../shared/bot-prompt";
@@ -22,6 +21,7 @@ import {
   runtimeModelForEnvironment,
   standingRoleMessage,
 } from "../src/copilot";
+import { AgentLoopAgent } from "../src/copilot-layer/agent-loop";
 import { grantedToolGuidance } from "../src/plugins/tools";
 import { loadTenantPackage } from "../src/tenant-package";
 import { UNTRUSTED_GUIDANCE } from "../src/untrusted-content";
@@ -354,7 +354,7 @@ describe("registered Copilot agents", () => {
       "openai-secret",
     );
 
-    expect(agents["general-assistant"]).toBeInstanceOf(BuiltInAgent);
+    expect(agents["general-assistant"]).toBeInstanceOf(AgentLoopAgent);
     expectWrappedHttpTransport(agents.risk);
   });
 
@@ -697,9 +697,10 @@ describe("standing agent roles", () => {
     const network = spyOn(globalThis, "fetch").mockImplementation(() => {
       throw new Error("An unavailable agent must not make network calls");
     });
-    const builtInRun = spyOn(BuiltInAgent.prototype, "run").mockImplementation(
-      () => EMPTY,
-    );
+    const builtInRun = spyOn(
+      AgentLoopAgent.prototype,
+      "run",
+    ).mockImplementation(() => EMPTY);
     const consoleError = spyOn(console, "error").mockImplementation(() => {});
     try {
       const agents = await resolveRuntimeAgents(
@@ -871,7 +872,7 @@ describe("connected-vendor lookup diagnostics", () => {
       undefined,
       loadVendors,
     );
-    expect(agents["general-assistant"]).toBeInstanceOf(BuiltInAgent);
+    expect(agents["general-assistant"]).toBeInstanceOf(AgentLoopAgent);
     const remote = agents.risk;
     if (!remote) throw new Error("Fixture remote agent was not built.");
     await remote.clone().runAgent();
@@ -1501,7 +1502,7 @@ describe("a chat turn is not sent a conversation the model API refuses", () => {
   /** The messages a run reaches `BuiltInAgent.run` with, without a model call behind them. */
   function captureRuns() {
     const seen: RunAgentInput[] = [];
-    const spy = spyOn(BuiltInAgent.prototype, "run").mockImplementation(
+    const spy = spyOn(AgentLoopAgent.prototype, "run").mockImplementation(
       (input: RunAgentInput) => {
         seen.push(input);
         return EMPTY;
@@ -1787,7 +1788,7 @@ describe("where an attachment reaches the model, and where it deliberately does 
     agent: AbstractAgent,
     runInput: RunAgentInput,
   ): Promise<Error> {
-    const spy = spyOn(BuiltInAgent.prototype, "run").mockImplementation(
+    const spy = spyOn(AgentLoopAgent.prototype, "run").mockImplementation(
       () => EMPTY,
     );
     try {
@@ -1818,7 +1819,7 @@ describe("where an attachment reaches the model, and where it deliberately does 
     runInput: RunAgentInput,
     onRun: (received: RunAgentInput) => void = () => {},
   ): Promise<Error[]> {
-    const spy = spyOn(BuiltInAgent.prototype, "run").mockImplementation(
+    const spy = spyOn(AgentLoopAgent.prototype, "run").mockImplementation(
       (received: RunAgentInput) => {
         onRun(received);
         return EMPTY;

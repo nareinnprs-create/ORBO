@@ -63,6 +63,16 @@ work here is UI-only, no server changes are expected.
       approvals rules separately, but no personal settings surface). Mobile:
       `settings/index.tsx`, `approvals.tsx`, `notifications.tsx`, `memory.tsx`,
       `passwords.tsx`, `connected-accounts.tsx`, `connected-account.tsx`.
+- [x] **Bot Reset, Activity and "Skills and access" tabs.** Mobile: `bot.tsx` Reset
+      (plan then confirm, `GET/POST /api/bots/:id/reset`), `bot-activity.tsx`
+      (`GET /api/bots/:id/activity`, hand-off stop, follow-up cancel),
+      `bot-access.tsx` (`/api/plugins`, `/api/plugins/for/:id`, `/api/me`, skill
+      grants), linked from `bot.tsx`.
+- [x] **Connected-account consent opens the browser.** `settings/connected-account.tsx`
+      and `settings/connected-accounts.tsx` open the vendor consent URL with
+      `expo-web-browser` (`openBrowserAsync`) instead of printing it as text.
+- [x] **Group busy poll.** `group.tsx` refreshes every 1.5s while a message is
+      `running` or `queued` (idle poll stays 10s).
 - [ ] **Admin.** The whole `_authed/admin/*` group (~17 routes): people, audit,
       credentials, computers, boundaries, learning, identity-providers,
       enterprise, playground, plugins admin, skills admin, components. Decision

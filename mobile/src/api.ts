@@ -250,7 +250,7 @@ export type PluginConnections = {
   redirectUri: string | null;
 };
 export type GrantedPlugins = {
-  tools: { ref: string; description: string }[];
+  tools: { ref: string; toolName?: string; description: string }[];
   skills: { slug: string; title: string; summary: string }[];
 };
 export type SkillSummary = {
@@ -363,6 +363,42 @@ export type CurrentUser = {
   name?: string | null;
   role: "admin" | "user";
   onboarding: { step: number; completedAt: string | null } | null;
+};
+export type ResetPlan = {
+  conversations: number;
+  sharedConversationsKept: number;
+  memorySources: number;
+  memories: number;
+  routines: number;
+  responsibilities: number;
+  followUps: number;
+  formedMemories: number;
+  backgroundResearch: number;
+  standingApprovals: number;
+};
+export type ActivityKind =
+  | "routine"
+  | "responsibility"
+  | "handoff"
+  | "approval"
+  | "question"
+  | "follow_up";
+export type ActivityItem = {
+  id: string;
+  kind: ActivityKind;
+  title: string;
+  detail: string | null;
+  status: string;
+  at: string;
+  channelId: string | null;
+  needsYou: boolean;
+  stoppable: boolean;
+  cancellable: boolean;
+};
+export type BotActivity = {
+  inProgress: ActivityItem[];
+  scheduled: ActivityItem[];
+  completed: ActivityItem[];
 };
 export type GroupConversation = {
   bots: { id: string; name: string }[];

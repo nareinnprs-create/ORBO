@@ -1,10 +1,10 @@
-import type { AttachmentsConfig } from "@copilotkit/react-core/v2";
 import {
   ACCEPTED_IMAGE_MIME,
   ACCEPTED_TEXT_MIME,
   attachmentUrl,
   MAX_IMAGE_BYTES,
 } from "@/lib/channels/attachments";
+import type { AttachmentsConfig } from "@/lib/client-runtime";
 
 /**
  * Uploads a picked file to this deployment and hands the composer a link to it, never the bytes.

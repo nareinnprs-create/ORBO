@@ -1,9 +1,9 @@
 import {
   basicCatalog,
   Catalog,
+  type CopilotKitProviderProps,
   type ReactComponentImplementation,
-} from "@copilotkit/a2ui-renderer";
-import type { CopilotKitProviderProps } from "@copilotkit/react-core/v2";
+} from "@/lib/client-runtime";
 
 /**
  * Keep the SDK's schemas, data bindings and action handlers. The wrapper only supplies a stable

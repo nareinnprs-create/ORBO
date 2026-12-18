@@ -7,7 +7,6 @@ import {
   spyOn,
   test,
 } from "bun:test";
-import * as ReactCoreV2 from "@copilotkit/react-core/v2";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import {
   cleanup,
@@ -24,6 +23,7 @@ import {
   attachmentUrl,
   MAX_ATTACHMENTS_PER_MESSAGE,
 } from "@/lib/channels/attachments";
+import * as ReactCoreV2 from "@/lib/client-runtime";
 import { settleReactWork } from "./settle-react-work";
 
 /**

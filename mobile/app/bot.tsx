@@ -1,14 +1,16 @@
 import { Redirect, router, useLocalSearchParams } from "expo-router";
 import { useCallback } from "react";
-import { Button, Pressable, Switch, Text, View } from "react-native";
+import { Alert, Button, Pressable, Switch, Text, View } from "react-native";
 import {
   api,
   type Bot,
   type BotLifecycle,
   type Conversation,
+  type ResetPlan,
   type Routine,
 } from "../src/api";
 import { authClient } from "../src/auth";
+import { resetLines } from "../src/bot-tabs";
 import {
   ADD_ROUTINE_DRAFT,
   RUN_COLORS,
@@ -73,6 +75,50 @@ export default function BotScreen() {
         body: { enabled },
       });
       await routines.refresh();
+    });
+  }
+  async function askReset() {
+    await action.run("plan", async () => {
+      const { plan } = await api<{ plan: ResetPlan }>(
+        `/api/bots/${encodeURIComponent(botId)}/reset`,
+      );
+      const lines = resetLines(plan);
+      const kept =
+        plan.sharedConversationsKept > 0
+          ? `\n${plan.sharedConversationsKept} conversation${plan.sharedConversationsKept === 1 ? " is" : "s are"} shared with other people or Bots and will be kept.`
+          : "";
+      Alert.alert(
+        `Reset ${name}?`,
+        `This deletes what ${name} has with you, and only with you. Nobody else's conversations or data are touched. It cannot be undone.\n\n${
+          lines.length
+            ? `This will delete:\n${lines.map((line) => `• ${line}`).join("\n")}`
+            : "There is nothing of yours to delete."
+        }${kept}\n\nYour own memories, the ones you told a Bot directly, are kept.`,
+        [
+          { text: "Cancel", style: "cancel" },
+          {
+            text: "Delete and reset",
+            style: "destructive",
+            onPress: () => {
+              void doReset();
+            },
+          },
+        ],
+      );
+    });
+  }
+  async function doReset() {
+    await action.run("reset", async () => {
+      await api(`/api/bots/${encodeURIComponent(botId)}/reset`, {
+        method: "POST",
+        body: { confirm: true },
+      });
+      await Promise.all([
+        lifecycle.refresh(),
+        routines.refresh(),
+        bot.refresh(),
+      ]);
+      Alert.alert("Done", `${name} starts fresh with you.`);
     });
   }
   async function addRoutine() {
@@ -252,6 +298,16 @@ export default function BotScreen() {
             go: () => router.push({ pathname: "/plugins", params: { botId } }),
           },
           {
+            label: "Skills and access",
+            go: () =>
+              router.push({ pathname: "/bot-access", params: { botId } }),
+          },
+          {
+            label: "Activity",
+            go: () =>
+              router.push({ pathname: "/bot-activity", params: { botId } }),
+          },
+          {
             label: "Reverse engineering",
             go: () => router.push({ pathname: "/bot-rea", params: { botId } }),
           },
@@ -275,6 +331,20 @@ export default function BotScreen() {
             </Text>
           </Pressable>
         ))}
+      </Section>
+      <Section title="Reset">
+        <Text style={muted}>
+          Deletes what this Bot has with you, and only with you. Nobody else's
+          conversations or data are touched.
+        </Text>
+        <Button
+          title={action.busy === "plan" ? "Checking…" : "Reset…"}
+          color="#b42318"
+          disabled={Boolean(action.busy)}
+          onPress={() => {
+            void askReset();
+          }}
+        />
       </Section>
     </Screen>
   );

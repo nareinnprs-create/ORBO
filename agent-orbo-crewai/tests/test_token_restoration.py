@@ -18,6 +18,10 @@ import uvicorn
 
 ROLE_TEST = "test_crewai_endpoint_preserves_leading_bot_role_for_provider"
 
+# The same override `test_main.py` reads: on Windows the cold crewai import in the spawned probe
+# alone can exceed the original 90s, surfacing as TimeoutExpired rather than the real assertion.
+CHILD_TIMEOUT_SECONDS = int(os.environ.get("ORBO_CREWAI_CHILD_TIMEOUT", "300"))
+
 
 def isolated_environment(directory):
     directory.mkdir(parents=True, exist_ok=True)
@@ -163,7 +167,7 @@ def test_role_test_restores_token_after_pytest_teardown(tmp_path, initial_token,
         env=isolated_environment(tmp_path),
         text=True,
         capture_output=True,
-        timeout=90,
+        timeout=CHILD_TIMEOUT_SECONDS,
     )
     assert result.returncode == 0, result.stdout + result.stderr
 

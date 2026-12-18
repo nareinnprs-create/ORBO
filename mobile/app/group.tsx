@@ -1,9 +1,10 @@
 import * as Crypto from "expo-crypto";
 import { Redirect, router, useLocalSearchParams } from "expo-router";
-import { useCallback, useState } from "react";
-import { Alert, Button, Text, TextInput, View } from "react-native";
+import { useCallback, useEffect, useState } from "react";
+import { Alert, AppState, Button, Text, TextInput, View } from "react-native";
 import { api, type GroupConversation } from "../src/api";
 import { authClient } from "../src/auth";
+import { groupBusy } from "../src/bot-tabs";
 import {
   card,
   heading,
@@ -29,6 +30,16 @@ export default function GroupScreen() {
     [channelId],
   );
   const group = useLoad(load, Boolean(session && channelId));
+  const busy = groupBusy(group.data?.messages);
+  // While a Bot is answering or queued, follow the transcript faster than the 10s idle poll.
+  const { refresh } = group;
+  useEffect(() => {
+    if (!busy) return;
+    const timer = setInterval(() => {
+      if (AppState.currentState === "active") void refresh();
+    }, 1_500);
+    return () => clearInterval(timer);
+  }, [busy, refresh]);
   if (!session && !isPending) return <Redirect href="/" />;
   const nameOf = (id: string | null) =>
     id ? (group.data?.bots.find((bot) => bot.id === id)?.name ?? id) : "You";

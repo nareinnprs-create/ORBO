@@ -1,0 +1,27 @@
+/*
+ * Wave 3 module 7 — client-runtime styles.
+ *
+ * The packaged chat surface's own styling. ORBO's app styles live in `app/src/styles.css`; this
+ * file only carries the small base the in-repo chat component needs, so `main.tsx` keeps one
+ * import in place of the retired package's stylesheet.
+ */
+[data-copilotkit] {
+  color: var(--foreground);
+  background: var(--background);
+  font-family: var(--font-sans, ui-sans-serif, system-ui, sans-serif);
+}
+[data-copilotkit] [data-role="user"] {
+  margin: 0.5rem 0;
+  padding: 0.5rem 0.75rem;
+  border-radius: 0.75rem;
+  background: var(--muted);
+  align-self: flex-end;
+  white-space: pre-wrap;
+}
+[data-copilotkit] [data-role="assistant"] {
+  margin: 0.5rem 0;
+  line-height: 1.6;
+}
+[data-copilotkit] [data-tool-call] {
+  margin: 0.5rem 0;
+}

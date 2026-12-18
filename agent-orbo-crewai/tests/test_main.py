@@ -275,6 +275,13 @@ def test_provider_message_projection_keeps_supported_fields_without_mutating_sta
     assert state_messages == original_messages
 
 
+# How long a spawned proof child may take, cold import of crewai included. Linux CI finishes the
+# whole child in seconds; on Windows the first import alone measured ~70s on a developer machine,
+# so the original 90s left no headroom for the run itself and surfaced as a TimeoutExpired. The
+# env override lets a slow machine or a debugger ask for more without touching the test.
+CHILD_TIMEOUT_SECONDS = int(os.environ.get("ORBO_CREWAI_CHILD_TIMEOUT", "300"))
+
+
 def isolated_environment(directory):
     directory.mkdir(parents=True, exist_ok=True)
     inherited = (
@@ -811,7 +818,7 @@ def test_crewai_endpoint_uses_normalized_model_with_real_litellm_loopback(
         env=isolated_environment(tmp_path),
         text=True,
         capture_output=True,
-        timeout=90,
+        timeout=CHILD_TIMEOUT_SECONDS,
     )
     assert completed.returncode == 0, completed.stdout + completed.stderr
 
@@ -833,7 +840,7 @@ def test_crewai_endpoint_forwards_caller_tools_and_accepts_tool_result_continuat
         env=isolated_environment(tmp_path),
         text=True,
         capture_output=True,
-        timeout=90,
+        timeout=CHILD_TIMEOUT_SECONDS,
     )
     assert completed.returncode == 0, completed.stdout + completed.stderr
 

@@ -686,7 +686,15 @@ export function createEnterpriseAdminRoutes(
   routes.post("/people/:userId/dsr/erase", async (context) => {
     const controls = enterpriseControls();
     const database = controls?.deps.database;
-    if (!database) return governanceUnavailable(context);
+    if (!database)
+      return context.json(
+        {
+          error:
+            "Data-subject erasure is not available on this server: enterprise controls are not running.",
+          hint: "Send includeAccount: true to delete everything (owned rows, the user row and its cascades; audit trail kept); omit it to keep the account.",
+        },
+        503,
+      );
     const body = (await context.req.json().catch(() => null)) as {
       confirmEmail?: unknown;
       includeAccount?: unknown;
@@ -697,7 +705,11 @@ export function createEnterpriseAdminRoutes(
         typeof body.includeAccount !== "boolean")
     ) {
       return context.json(
-        { error: "confirmEmail (the person's address) is required." },
+        {
+          error:
+            "confirmEmail (the person's address) is required; includeAccount must be a boolean.",
+          hint: "Send includeAccount: true to delete everything: owned rows, the user row and everything that cascades from it (audit trail is kept). Omit it to delete owned rows only and keep the account.",
+        },
         400,
       );
     }

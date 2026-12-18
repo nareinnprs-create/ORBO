@@ -56,6 +56,11 @@ export default function Layout() {
         options={{ title: "Approval rules" }}
       />
       <Stack.Screen name="bot-rea" options={{ title: "Reverse engineering" }} />
+      <Stack.Screen
+        name="bot-access"
+        options={{ title: "Skills and access" }}
+      />
+      <Stack.Screen name="bot-activity" options={{ title: "Activity" }} />
       <Stack.Screen name="computer" options={{ title: "Computer" }} />
       <Stack.Screen name="routine" options={{ title: "Routine" }} />
       <Stack.Screen name="routines" options={{ title: "Routines" }} />

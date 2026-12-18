@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, spyOn } from "bun:test";
-import * as ReactCoreV2 from "@copilotkit/react-core/v2";
 import { useState } from "react";
+import * as ReactCoreV2 from "@/lib/client-runtime";
 import * as ActiveBot from "@/lib/copilot/active-bot";
 import * as BotThread from "@/lib/copilot/bot-thread";
 import * as StoppedTurn from "@/lib/copilot/stopped-turn";
