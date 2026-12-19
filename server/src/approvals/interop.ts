@@ -16,11 +16,14 @@ import {
  * to `ApprovalCandidate`s that pass through that same gate. One representative
  * case each is proven in `server/tests/approvals-interop.test.ts`.
  *
- * Deliberately not yet ported (later slices): widening `approval_requests` with
- * `approval_kind`/`connector_ref` columns (the kind is derived by
- * `approvalKindOf` instead — no schema change), a separate `approval_receipts`
- * table (the request `result` + `finish` is the receipt), and the
- * `/api/actions/:id/decide` + connection-approval adapters.
+ * Slice 2: `approval_requests` carries `approval_kind` (written by `approvalKindOf`)
+ * and `connector_ref` (from the candidate's `target.connectionId`), the legacy
+ * `ActionProposal` and `OrboMcpApproval` shapes convert through
+ * `proposalToApprovalInput` / `mcpApprovalToApprovalInput` onto the same canonical
+ * gate, and `/api/actions/:id/decide` maps its decision body and status onto the
+ * canonical `/api/approvals/:id/decision` behaviour. Deliberately not yet ported:
+ * a separate `approval_receipts` table (the request `result` + `finish` is the
+ * receipt) and a legacy connection-approval read endpoint (the inbox reads them).
  *
  * Single-execution equivalence, so no second mechanism exists: the legacy
  * `claimAction` (INSERT OR IGNORE single-flight) is ORBO `consume`
@@ -31,9 +34,9 @@ import {
  */
 
 /**
- * Which upstream family an approval belongs to, derived from the tool ref so no
- * schema change is needed for slice 1: `action/<kind>` (legacy action proposal),
- * `mcp/<tool>` (legacy per-call MCP approval), anything else (default tool call).
+ * Which upstream family an approval belongs to, derived from the tool ref:
+ * `action/<kind>` (legacy action proposal), `mcp/<tool>` (legacy per-call MCP
+ * approval), anything else (default tool call). Persisted on the request row.
  */
 export type ApprovalKind = "tool" | "mcp" | "action";
 
@@ -41,6 +44,15 @@ export function approvalKindOf(toolRef: string): ApprovalKind {
   if (toolRef.startsWith("action/")) return "action";
   if (toolRef.startsWith("mcp/")) return "mcp";
   return "tool";
+}
+
+/** The connection a candidate is bound to, as stored in `approval_requests.connector_ref`. */
+export function connectorRefOf(target: unknown): string | null {
+  if (!target || typeof target !== "object") return null;
+  const connectionId = (target as { connectionId?: unknown }).connectionId;
+  return typeof connectionId === "string" && connectionId.trim()
+    ? connectionId
+    : null;
 }
 
 /* Legacy `ActionProposal` (upstream domain + server actions). */
@@ -256,4 +268,68 @@ export function defaultMcpRequiresApproval(tool: {
   requiresApproval?: boolean;
 }): boolean {
   return tool.requiresApproval ?? !tool.readOnly;
+}
+
+/* Slice 2 — the legacy shapes onto the canonical gate inputs and decision body. */
+
+/**
+ * What a legacy proposal decision request means to the canonical gate: the
+ * upstream body says `approve`/`deny` (optionally `remember`), ORBO says
+ * `allow_once`/`allow_always`/`deny`. `executing`/`succeeded`/... proposals are
+ * already decided, so only `awaiting_review` can be decided and an expired one is
+ * refused before it reaches the gate.
+ */
+export type LegacyActionDecisionBody = {
+  decision?: unknown;
+  remember?: unknown;
+};
+
+export function legacyDecisionToApprovalDecision(
+  body: LegacyActionDecisionBody,
+): ApprovalDecision {
+  const raw = typeof body.decision === "string" ? body.decision.trim() : "";
+  if (raw === "deny" || raw === "reject" || raw === "cancel") return "deny";
+  if (raw === "allow_always" || (raw === "approve" && body.remember === true))
+    return "allow_always";
+  if (raw === "allow_once" || raw === "approve") return "allow_once";
+  throw new ApprovalRefusedError(
+    "Decide with approve or deny (optionally remember: true).",
+  );
+}
+
+/** Map an `ActionProposal` row onto the canonical gate's request identity. */
+export function proposalToApprovalInput(
+  ownerUserId: string,
+  proposal: ActionProposal,
+) {
+  if (proposal.status !== "awaiting_review")
+    throw new ApprovalRefusedError(
+      "This proposal was already decided. Open its latest review before deciding.",
+    );
+  if (isProposalExpired(proposal))
+    throw new ApprovalRefusedError(
+      "This proposal expired before it was reviewed. Ask for it again.",
+    );
+  return {
+    candidate: actionProposalToCandidate(ownerUserId, proposal),
+    approvalKind: "action" as const,
+    connectorRef: proposal.connectionId ?? null,
+  };
+}
+
+/** Map an `OrboMcpApproval` row onto the canonical gate's request identity. */
+export function mcpApprovalToApprovalInput(
+  ownerUserId: string,
+  approval: OrboMcpApproval,
+  options: { continuation?: ApprovalContinuation; now?: number } = {},
+) {
+  if (isMcpApprovalExpired(approval, options.now))
+    throw new ApprovalRefusedError(
+      "This approval expired. Ask the Bot to try the call again.",
+    );
+  return {
+    candidate: mcpApprovalToCandidate(ownerUserId, approval, options),
+    approvalKind: "mcp" as const,
+    connectorRef: approval.connectionId,
+  };
 }

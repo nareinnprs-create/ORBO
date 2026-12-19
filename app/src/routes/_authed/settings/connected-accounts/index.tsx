@@ -1,6 +1,8 @@
 import {
+  IconBrandGmail,
   IconBrandGoogleDrive,
   IconBrandNotion,
+  IconCalendar,
   IconCheck,
   IconPlug,
   IconSearch,
@@ -63,6 +65,8 @@ export const Route = createFileRoute("/_authed/settings/connected-accounts/")({
 /** The same marks the admin connector list uses: these are the same vendors seen from your side. */
 const MARKS: Record<string, React.ComponentType<{ className?: string }>> = {
   "google-drive": IconBrandGoogleDrive,
+  gmail: IconBrandGmail,
+  calendar: IconCalendar,
   notion: IconBrandNotion,
 };
 

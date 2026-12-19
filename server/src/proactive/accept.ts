@@ -1,5 +1,5 @@
 /**
- * Accepting a suggestion mints a unified task (25 §3.3, OpenMuse `decideIdea` accept).
+ * Accepting a suggestion mints a unified task (25 §3.3, legacy `decideIdea` accept).
  *
  * Ideas stay suggestions: `open` → `started` in `proactive_suggestions`, no new
  * tables. The link is the task offer pattern from `server/src/work/tasks.ts` —

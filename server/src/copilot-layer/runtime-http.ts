@@ -16,7 +16,7 @@ import type { BaseEvent, Message, RunAgentInput } from "@ag-ui/client";
 import { EventType } from "@ag-ui/client";
 import { RunAgentInputSchema } from "@ag-ui/core/schemas";
 import { Hono } from "hono";
-import { DEFAULT_LOCK_TTL_SECONDS, holdRunLock } from "./run-lock";
+import { acquireThreadLock } from "./run-driver";
 import type { ThreadSummary } from "./thread-store";
 import { type OrboIntelligence, ThreadStoreRequestError } from "./thread-store";
 
@@ -441,16 +441,11 @@ export function createRuntimeHttpHandler(options: RuntimeHttpOptions) {
         status !== undefined && status >= 400 && status < 500 ? status : 502,
       );
     }
-    let held: {
-      threadId: string;
-      runId: string;
-      joinToken: string;
-      backendThreadId?: string;
-      ttlSeconds?: number;
-    };
+    // The driver owns the lock lifecycle (`run-driver.ts` -> `run-lock.ts`): acquire, the heartbeat,
+    // and the release are the same policy the headless routine turn holds its lock with.
+    let lock: Awaited<ReturnType<typeof acquireThreadLock>>;
     try {
-      held = await intelligence.ɵacquireThreadLock({
-        supportsBackendThreadId: true,
+      lock = await acquireThreadLock(intelligence, {
         threadId: input.threadId,
         runId: input.runId,
         userId: user.id,
@@ -466,14 +461,18 @@ export function createRuntimeHttpHandler(options: RuntimeHttpOptions) {
               ),
             }
           : {}),
+        onLost: (error) => {
+          console.error("Failed to renew thread lock:", error);
+          agent.abortRun?.();
+        },
       });
     } catch (error) {
       console.error("Thread lock denied:", error);
       const status = platformStatus(error);
       return errorJson("Thread lock denied", status === 409 ? 409 : 502);
     }
-    const canonicalThreadId = held.threadId;
-    const canonicalRunId = held.runId;
+    const canonicalThreadId = lock.threadId;
+    const canonicalRunId = lock.runId;
     const canonicalInput = {
       ...input,
       threadId: canonicalThreadId,
@@ -493,27 +492,10 @@ export function createRuntimeHttpHandler(options: RuntimeHttpOptions) {
         );
       } catch (error) {
         console.error("Thread history lookup failed:", error);
-        await intelligence
-          .ɵcleanupThreadLock({
-            threadId: canonicalThreadId,
-            runId: canonicalRunId,
-          })
-          .catch(() => {});
+        await lock.release("thread-history-lookup-failed");
         return errorJson("Thread history lookup failed", 502);
       }
     }
-    const ttlSeconds = held.ttlSeconds ?? DEFAULT_LOCK_TTL_SECONDS;
-    const lock = holdRunLock({
-      threadId: canonicalThreadId,
-      runId: canonicalRunId,
-      ttlSeconds,
-      renew: (identity) => intelligence.ɵrenewThreadLock(identity),
-      release: (identity) => intelligence.ɵcleanupThreadLock(identity),
-      onLost: (error) => {
-        console.error("Failed to renew thread lock:", error);
-        agent.abortRun?.();
-      },
-    });
 
     agent.setMessages?.(input.messages);
     agent.setState?.(input.state);
@@ -528,7 +510,25 @@ export function createRuntimeHttpHandler(options: RuntimeHttpOptions) {
         threadId: canonicalThreadId,
         agent: {
           run: (agentInput: RunAgentInput) => agent.run(agentInput),
-          runAgent: (agent as { runAgent?: unknown }).runAgent,
+          // Bound to the clone: the driver calls it unbound, and `runAgent` reads `this`.
+          ...(typeof (agent as { runAgent?: unknown }).runAgent === "function"
+            ? {
+                runAgent: (
+                  agentInput: RunAgentInput,
+                  subscriber?: {
+                    onEvent?: (params: { event: BaseEvent }) => void;
+                  },
+                ) =>
+                  (
+                    agent as unknown as {
+                      runAgent: (
+                        input: RunAgentInput,
+                        subscriber?: unknown,
+                      ) => Promise<unknown>;
+                    }
+                  ).runAgent(agentInput, subscriber),
+              }
+            : {}),
         },
         input: canonicalInput,
         ...(persistedInputMessages !== undefined
@@ -579,7 +579,7 @@ export function createRuntimeHttpHandler(options: RuntimeHttpOptions) {
       {
         threadId: canonicalThreadId,
         runId: canonicalRunId,
-        joinToken: held.joinToken,
+        joinToken: lock.joinToken,
         realtime: {
           clientUrl: intelligence.ɵgetClientWsUrl(),
           topic: `thread:${canonicalThreadId}`,

@@ -237,7 +237,7 @@ function EnterpriseSections({
               <ItemTitle>SCIM provisioning</ItemTitle>
               <ItemDescription className="line-clamp-none">
                 {data.scim.configured
-                  ? `Directory base URL ${data.scim.baseUrl ?? "(set BETTER_AUTH_URL)"} with the SCIM_BEARER_TOKEN bearer token. Deprovisioning ends sessions, deny-lists the address, retires connector credentials and stops their computers.`
+                  ? `Directory base URL ${data.scim.baseUrl ?? "(set BETTER_AUTH_URL)"} with the SCIM_BEARER_TOKEN bearer token. Deprovisioning ends sessions, deny-lists the address, retires connector credentials and stops their computers.${data.scim.rotating ? " Rotation in progress: SCIM_BEARER_TOKEN_NEXT is also accepted until you swap it into SCIM_BEARER_TOKEN." : " To rotate, set SCIM_BEARER_TOKEN_NEXT, restart, update the directory, then promote it to SCIM_BEARER_TOKEN and restart."}`
                   : "Off. Set SCIM_BEARER_TOKEN to accept provisioning from Okta, Entra or another directory."}
               </ItemDescription>
             </ItemContent>

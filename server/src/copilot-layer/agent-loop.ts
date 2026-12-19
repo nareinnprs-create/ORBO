@@ -7,19 +7,14 @@
  * `BuiltInAgentWithSaneHistory` (history sanitation, attachment inlining, approval context) and
  * `RunBuiltAgent` (per-run rebuild: tool narrowing, handoff, plan model, learned skills).
  *
- * The `ai` peer and the `@ai-sdk/*` providers are read from the installed runtime's dependency
- * closure (`resolveRuntimePeer`) rather than declared here: the workspace has no direct `ai`
- * dependency, and the server's module resolution reaches the runtime's own `node_modules` through
- * the package manager's links. The exports are plain data/classes, so the import stays lazy and a
- * failure names the missing package.
+ * The `ai` SDK and the `@ai-sdk/*` providers are direct server dependencies, imported lazily
+ * through `resolveRuntimePeer` so a server that only runs remote Bots never loads them and a
+ * missing package names itself.
  *
  * Wire behaviour is the retired `BuiltInAgent`'s, restated: the same event sequence (RUN_STARTED,
  * TEXT_MESSAGE_*, TOOL_CALL_*, REASONING_*, STATE_*, RUN_FINISHED / RUN_ERROR), the same tool-input
  * validation, the same resume handling and the same abort semantics.
  */
-import { realpathSync } from "node:fs";
-import { dirname } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
 import type { BaseEvent, Message, RunAgentInput } from "@ag-ui/client";
 import { AbstractAgent, EventType, PROTOCOL_VERSION } from "@ag-ui/client";
 import { Observable } from "rxjs";
@@ -30,67 +25,14 @@ import { z } from "zod";
 // ---------------------------------------------------------------------------------------------
 
 /**
- * Where the retired runtime's dependency closure lives, once.
- *
- * The workspace's own manifest does not declare `ai` or the provider adapters (they were only ever
- * reachable through `@copilotkit/runtime`), so this module resolves them from the installed runtime
- * instead of adding dependencies. `node_modules/@copilotkit/runtime` is a package-manager link
- * whose real path sits in the shared store next to its sibling packages; resolving through the
- * real path is what finds them.
+ * The `ai` SDK and provider adapters are direct server dependencies now (they used to be reachable
+ * only through the retired runtime's dependency closure). They are still imported lazily so a
+ * server that only uses remote Bots never loads the AI SDK, and a missing package names itself.
  */
-let runtimeBase: string | undefined;
-function runtimeBaseUrl(): string {
-  if (runtimeBase !== undefined) return runtimeBase;
-  const runtimeEntry = fileURLToPath(
-    new URL(
-      "../../node_modules/@copilotkit/runtime/package.json",
-      import.meta.url,
-    ),
-  );
-  // .../@copilotkit/runtime/package.json → .../@copilotkit/runtime → .../@copilotkit →
-  // .../node_modules (the store's flat node_modules holding the runtime's dependencies).
-  const packageDir = dirname(realpathSync(runtimeEntry));
-  runtimeBase = pathToFileURL(`${dirname(dirname(packageDir))}/`).href;
-  return runtimeBase;
-}
-
 async function resolveRuntimePeer<T = Record<string, unknown>>(
   specifier: string,
 ): Promise<T> {
-  try {
-    return (await import(specifier)) as T;
-  } catch (first) {
-    // The package is only reachable through the runtime's closure; resolve it from there.
-    const packageName = specifier.startsWith("@")
-      ? specifier.split("/").slice(0, 2).join("/")
-      : (specifier.split("/")[0] as string);
-    const rest = specifier.slice(packageName.length);
-    try {
-      const base = runtimeBaseUrl();
-      const manifest = (await Bun.file(
-        fileURLToPath(new URL(`${packageName}/package.json`, base)),
-      ).json()) as {
-        exports?: Record<string, unknown>;
-        main?: string;
-        module?: string;
-      };
-      const subpath = rest === "" ? "." : `.${rest}`;
-      const entry = manifest.exports?.[subpath];
-      const pickImport = (value: unknown): string | undefined => {
-        if (typeof value === "string") return value;
-        if (!value || typeof value !== "object") return undefined;
-        const record = value as { import?: unknown; default?: unknown };
-        return pickImport(record.import) ?? pickImport(record.default);
-      };
-      const target =
-        pickImport(entry) ?? manifest.module ?? manifest.main ?? "index.js";
-      return (await import(
-        new URL(`${packageName}/${target}`, base).href
-      )) as T;
-    } catch {
-      throw first;
-    }
-  }
+  return (await import(specifier)) as T;
 }
 
 // ---------------------------------------------------------------------------------------------

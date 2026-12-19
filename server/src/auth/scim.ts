@@ -26,14 +26,34 @@ import { roleForEmail } from "./roles";
 
 export const SCIM_REVOKED_BY_PREFIX = "scim:";
 
+/**
+ * What an administrator screen may know about SCIM. Never a token: the bearer values live only in
+ * the environment, because `@better-auth/scim` reads its connections from static options at boot, so
+ * a database-backed token could not be rotated without a restart anyway. Rotation is a deployment
+ * change, documented alongside this status:
+ *
+ * 1. Set `SCIM_BEARER_TOKEN_NEXT` to the new secret and restart; both tokens are accepted.
+ * 2. Put the new token into the directory's SCIM connector and let one sync succeed.
+ * 3. Set `SCIM_BEARER_TOKEN` to the new secret, unset `SCIM_BEARER_TOKEN_NEXT`, restart.
+ */
 export function scimStatus(env: Record<string, string | undefined>) {
   const configured = Boolean(env.SCIM_BEARER_TOKEN?.trim());
   const base = env.BETTER_AUTH_URL?.trim().replace(/\/$/, "");
+  const rotating = Boolean(env.SCIM_BEARER_TOKEN_NEXT?.trim());
   return {
     configured,
     connectionId: env.SCIM_CONNECTION_ID?.trim() || "directory",
     baseUrl: base ? `${base}/api/auth/scim/v2` : null,
-    rotating: Boolean(env.SCIM_BEARER_TOKEN_NEXT?.trim()),
+    rotating,
+    rotation: {
+      supported: true,
+      mode: "environment" as const,
+      steps: [
+        "Set SCIM_BEARER_TOKEN_NEXT to the new secret and restart; both tokens are accepted.",
+        "Put the new token into the directory's SCIM connector and let one sync succeed.",
+        "Set SCIM_BEARER_TOKEN to the new secret, unset SCIM_BEARER_TOKEN_NEXT, restart.",
+      ],
+    },
   };
 }
 

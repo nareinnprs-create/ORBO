@@ -41,7 +41,7 @@ import { basename, join, resolve } from "node:path";
 
 /** deployment.rs's REQUIRED: the directories a deployment is checked for. */
 // biome-ignore format: one line on purpose — the Rust drift test quote-splits this line.
-const DEPLOYMENT_DIRS = ["deploy", "server", "app", "worker", "agent-orbo-computer"];
+const DEPLOYMENT_DIRS = ["deploy", "server", "app", "worker", "agent-orbo-computer", "apps"];
 
 /** deployment.rs's ALSO_COPIED: the rest of what a deployment needs to install and run. */
 const DEPLOYMENT_FILES = [

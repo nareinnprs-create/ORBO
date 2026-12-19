@@ -1,7 +1,7 @@
 /**
  * Legacy `AgentNotification` → `notifications` one-shot ETL (fixture-based, pure) — TD-08.
  *
- * Absorbs the OpenMuse `notifications` kind (`taskId`, `title`, `body`, `read`) into the
+ * Absorbs the legacy `notifications` kind (`taskId`, `title`, `body`, `read`) into the
  * superset `notifications` table per 01 §6. Pure function over JSON: no database reads
  * or writes. The caller inserts the returned rows and records the report.
  *

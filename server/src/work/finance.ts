@@ -4,7 +4,7 @@
  * A CSV import rides the unified task ledger in `server/src/work/tasks.ts` rather
  * than growing its own table or route: one task + one run row + one receipt event,
  * now durable rows, with the CSV text arriving as the task input. The worker branch
- * is `analyzeSpending` below — a faithful port of OpenMuse's `engine/finance.ts`
+ * is `analyzeSpending` below — a faithful port of the legacy `engine/finance.ts`
  * (F-01) — so the numbers stay cents-exact and the CSV grammar stays strict.
  *
  * WHAT THIS IS NOT. No network, no currency conversion: positive amounts are
@@ -23,7 +23,7 @@ import type {
 } from "../responsibilities/types";
 import type { Task, TaskLedger, TaskReceipt, TaskRun } from "./tasks";
 
-/** The Work task kind value, a literal port of OpenMuse's `AgentTask.kind` (F-03). */
+/** The Work task kind value, a literal port of the legacy `AgentTask.kind` (F-03). */
 export const FINANCE_TASK_KIND = "finance" as const;
 
 /**
@@ -184,8 +184,8 @@ export function analyzeSpending(csv: string): SpendingReport {
 }
 
 /**
- * The one-line outcome a receipt carries — the artifact summary OpenMuse files
- * next to the `finance` artifact (F-02) — never the CSV that produced it.
+ * The one-line outcome a receipt carries — the artifact summary the legacy
+ * pipeline files next to the `finance` artifact (F-02) — never the CSV that produced it.
  */
 export function summarizeSpending(report: SpendingReport): string {
   return `${report.count} transactions · ${report.spending.toFixed(2)} spent`;
@@ -270,7 +270,7 @@ export async function runFinanceTask(options: {
 /** The goals category a savings goal is filed under. */
 export const SAVINGS_GOAL_CATEGORY = "Finances" as const;
 
-/** The two fixed milestones OpenMuse creates with a savings goal (F-09). */
+/** The two fixed milestones a savings goal is created with (F-09). */
 export const SAVINGS_GOAL_MILESTONES = [
   { id: "choose-savings-target", title: "Choose a savings target" },
   { id: "review-spending-weekly", title: "Review spending each week" },

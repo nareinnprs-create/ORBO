@@ -12,6 +12,7 @@ import { createEnterpriseGate } from "./admin/gate";
 import type { GovernanceStore } from "./admin/governance-store";
 import { createEnterpriseAdminRoutes } from "./admin/routes";
 import { createSpendRoutes } from "./admin/spend-routes";
+import { createSsoWizardRoutes } from "./admin/sso-wizard";
 import {
   authoriseAgentCall,
   parseAgentToolCallInput,
@@ -26,7 +27,10 @@ import {
 import type { BotAccessCheck } from "./agents/profile-policy";
 import type { AgentProfileStore } from "./agents/profile-store";
 import { createAgentRoutes } from "./agents/routes";
-import { createApprovalRoutes } from "./approvals/routes";
+import {
+  createActionAdapterRoutes,
+  createApprovalRoutes,
+} from "./approvals/routes";
 import type { ApprovalService } from "./approvals/service";
 import {
   type AuditEventType,
@@ -58,6 +62,10 @@ import { type ChannelStore, createChannelRoutes } from "./channels/routes";
 import type { ThreadIdentity } from "./channels/thread-identity";
 import { createThreadRoutes } from "./channels/thread-routes";
 import { createThreadReader } from "./channels/thread-status";
+import {
+  createEvidenceBundleRoutes,
+  type EvidenceBundleStore,
+} from "./components/evidence-bundles";
 import { createComponentRoutes } from "./components/routes";
 import type { SandboxedStore } from "./components/sandboxed";
 import { createSandboxedRoutes } from "./components/sandboxed-routes";
@@ -362,6 +370,12 @@ export function createApp(
    * everything.
    */
   componentStore?: ComponentStore,
+  /**
+   * Evidence bundles Bots produced (`showEvidenceBundle`), listed per Bot and owner.
+   *
+   * Absent leaves the list route unmounted; bundles are still drawn in their conversation.
+   */
+  evidenceBundleStore?: EvidenceBundleStore,
   /**
    * The MCP servers and packaged skills this deployment has, and which Bots hold them.
    *
@@ -798,6 +812,22 @@ export function createApp(
   app.route(
     "/api/admin/enterprise",
     createEnterpriseAdminRoutes(requireUser, governanceStore),
+  );
+  // Org SSO wizard: validates the form and forwards to Better Auth's admin-guarded, audited
+  // `/api/auth/sso/register`. Registration and secret storage stay in one place.
+  app.route(
+    "/api/admin/sso",
+    createSsoWizardRoutes(requireUser, async (request) =>
+      auth
+        ? auth.handler(request)
+        : new Response(
+            JSON.stringify({ error: "No identity provider is configured." }),
+            {
+              status: 503,
+              headers: { "content-type": "application/json" },
+            },
+          ),
+    ),
   );
   app.on(["PUT", "PATCH", "DELETE"], "/api/auth/scim/*", (context) =>
     auth
@@ -1793,11 +1823,17 @@ export function createApp(
       "/api/approvals/shared-use",
       createSharedUseRoutes(coworker.shared.use, requireUser, auditStore),
     );
-  if (coworker?.approvals)
+  if (coworker?.approvals) {
     app.route(
       "/api/approvals",
       createApprovalRoutes(coworker.approvals, requireUser),
     );
+    // Legacy ActionProposal decision adapter (WS-06 slice 2): same gate, translated body.
+    app.route(
+      "/api/actions",
+      createActionAdapterRoutes(coworker.approvals, requireUser),
+    );
+  }
   if (coworker?.passwords) {
     app.route(
       "/api/sign-in-requests",
@@ -1944,6 +1980,11 @@ export function createApp(
       ),
     );
   }
+  if (evidenceBundleStore)
+    app.route(
+      "/api/evidence-bundles",
+      createEvidenceBundleRoutes(evidenceBundleStore, requireUser, canUseBot),
+    );
 
   if (pluginStore) {
     app.route(

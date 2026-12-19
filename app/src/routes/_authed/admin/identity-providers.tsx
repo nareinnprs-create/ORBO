@@ -30,6 +30,7 @@ import {
 import { Label } from "@/components/ui/label";
 import { Separator } from "@/components/ui/separator";
 import { Textarea } from "@/components/ui/textarea";
+import { t } from "@/lib/i18n";
 import {
   deleteIdentityProviderMutationOptions,
   type IdentityProviderInput,
@@ -102,11 +103,11 @@ function IdentityProvidersPage() {
     <PageShell
       action={
         <Button onClick={() => setOpen(true)} size="lg">
-          Add a provider
+          {t("admin.identityProviders.add")}
         </Button>
       }
       description="A company's own identity provider, by SAML or OpenID Connect. Somebody types their email address and the domain decides which one they are sent to."
-      title="Identity providers"
+      title={t("admin.identityProviders.title")}
     >
       <PageSection
         description="Google, Microsoft and Okta are configured in the environment instead and do not appear here."
@@ -122,10 +123,7 @@ function IdentityProvidersPage() {
             Could not load identity providers.
           </p>
         ) : providers.data?.length === 0 ? (
-          <PageEmpty>
-            No identity providers are registered. Add one with the metadata your
-            identity team supplied.
-          </PageEmpty>
+          <PageEmpty>{t("admin.identityProviders.empty")}</PageEmpty>
         ) : (
           <PageRows>
             {providers.data?.map((provider, index) => (
@@ -149,7 +147,7 @@ function IdentityProvidersPage() {
                       variant="destructive"
                     >
                       <IconTrash />
-                      Remove
+                      {t("common.remove")}
                     </Button>
                   </ItemActions>
                 </Item>
@@ -310,7 +308,7 @@ function IdentityProvidersPage() {
               type="button"
               variant="outline"
             >
-              Cancel
+              {t("common.cancel")}
             </Button>
             <Button
               disabled={register.isPending}

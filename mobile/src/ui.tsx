@@ -7,6 +7,7 @@ import {
   View,
   type ViewStyle,
 } from "react-native";
+import { t } from "./i18n";
 
 export const colors = {
   link: "#2563eb",
@@ -74,13 +75,14 @@ export function Section({
   title,
   children,
 }: {
+  /** A catalog key (see `i18n.ts`); resolved through `t()` so a locale is a catalog entry. */
   title: string;
   children: ReactNode;
 }) {
   return (
     <View style={{ gap: 10 }}>
       <Text accessibilityRole="header" style={subheading}>
-        {title}
+        {t(title)}
       </Text>
       {children}
     </View>

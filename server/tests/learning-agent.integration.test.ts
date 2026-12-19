@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { LLMock } from "@copilotkit/aimock";
-import { CopilotKitIntelligence } from "@copilotkit/runtime/v2";
 import { buildAgents, type RuntimeModel } from "../src/copilot";
+import { OrboIntelligence } from "../src/copilot-layer/thread-store";
 import {
   type AcquireLearnedSkills,
   createLearningRuntime,
@@ -41,7 +41,10 @@ function agents(
 }
 
 function learning() {
-  const client = new CopilotKitIntelligence({ apiKey: "synthetic-never-sent" });
+  const client = new OrboIntelligence({
+    apiUrl: "http://127.0.0.1:1",
+    apiKey: "synthetic-never-sent",
+  });
   let fetches = 0;
   client.getLearnedSkillsSnapshot = async () => {
     fetches++;

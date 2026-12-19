@@ -615,6 +615,19 @@ is still the record.
 | `ORBO_COMPUTER_RUNTIME`                   | Set to `runsc` to run supervised computers under gVisor.                                  |
 | `ORBO_COMPUTER_SANDBOX`                   | Set to `on` to enable Chromium's own sandbox where the host permits user namespaces. Which way it went is printed at start-up. |
 
+### Research browser worker (`orbo-browser`)
+
+The read-only public-page worker research reads one URL through (snapshot-only: the hardened fetch
+returns text and sanitised HTML; no browser binary, no JavaScript, no screenshot).
+
+| Variable | Meaning |
+| --- | --- |
+| `BROWSER_SECRET` | Bearer secret every `/browse` call must present. Required in Compose, at least 24 characters (the worker refuses to start on a shorter value); generate with `openssl rand -base64 32`. |
+| `ORBO_BROWSER_URL` | Server-side: the worker's base URL (host run: `http://localhost:4311`; Compose network: `http://orbo-browser:4311`). Live research uses `provider: "browser"` only when this and `BROWSER_SECRET` are both set on the server. |
+| `ORBO_BROWSER_PORT` | Host loopback port Compose publishes (default `4311`). |
+| `ORBO_BROWSER_EGRESS_POLICY` | Optional JSON egress policy, same shape as the computer's. |
+| `BROWSER_IMAGE` | Image reference for the service (default local `orbo-browser:latest`, built from `apps/browser/Dockerfile`). |
+
 `ORBO_COMPUTER_SANDBOX` is not the cluster sandbox provider. A Kubernetes deployment can instead run each
 computer as a sandboxed pod, selected by `ORBO_COMPUTER_SANDBOX_NAMESPACE` with `ORBO_COMPUTER_SANDBOX_IDLE_AFTER`
 and `ORBO_COMPUTER_SANDBOX_TEMPLATE_FILE` beside it; those are set by the Helm chart, not by Compose, and
@@ -815,6 +828,7 @@ stack without a toolchain and without waiting for Chromium to build.
 | `supervisor`      | `SUPERVISOR_IMAGE`  | `ghcr.io/nareinnprs-create/orbo-supervisor`     |
 | `orbo-bot`       | `BOT_IMAGE`         | `ghcr.io/nareinnprs-create/orbo-bot`      |
 | `orbo-langgraph` | `LANGGRAPH_IMAGE`   | `ghcr.io/nareinnprs-create/orbo-langgraph`|
+| `orbo-browser`   | `BROWSER_IMAGE`     | built locally from `apps/browser/Dockerfile` (`orbo-browser:latest`) |
 | `migrate`         | `SERVER_IMAGE`      | `ghcr.io/nareinnprs-create/orbo-server`         |
 
 Unset, each names a local tag and Compose builds it, which is what a checkout of this repository
@@ -839,6 +853,7 @@ useful answer is that the image could not be fetched. Somewhere that must never 
 | `orbo-computer`  | 4100                       | `ORBO_COMPUTER_PORT`   |
 | `orbo-bot`       | 4200                       | `BOT_PORT`        |
 | `orbo-langgraph` | 4201                       | `LANGGRAPH_PORT`  |
+| `orbo-browser`   | 4311                       | `ORBO_BROWSER_PORT` |
 | `supervisor`      | 4500 host / 4300 container | `SUPERVISOR_PORT` |
 | PostgreSQL        | 5432                       | `POSTGRES_PORT`   |
 

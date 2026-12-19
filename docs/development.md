@@ -79,6 +79,21 @@ bun run --filter server db:migrate
 
 Review generated migration files before sharing them. `start.sh` applies existing migrations when it starts the stack.
 
+### Legacy transcript migration
+
+`server/scripts/migrate-transcripts.ts` copies legacy conversation transcripts into `threads`
+(`on conflict do nothing`, so a second run reports rows as already present). There is no root
+package script for it; run it from the repository root:
+
+```sh
+bun server/scripts/migrate-transcripts.ts --file <export.json> --dry-run   # report only
+bun server/scripts/migrate-transcripts.ts --file <export.json>            # needs DATABASE_URL
+bun server/scripts/migrate-transcripts.ts --file <export.json> --platform # hydrate messages via ORBO_INTELLIGENCE_API_URL/API_KEY
+```
+
+The export is an array of transcripts or `{ "transcripts": [...] }`. Skipped records are reported,
+never truncated; the command exits non-zero only when the migration itself cannot run.
+
 **Do not hand-edit a generated migration.** It leaves a file that no longer matches what the
 generator produced. If the generated SQL will not work — `ADD COLUMN ... NOT NULL` fails on a table
 that already has rows — split it instead: generate the column nullable, add the data step, then

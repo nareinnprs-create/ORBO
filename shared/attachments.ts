@@ -60,8 +60,8 @@ export const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
  * attachment. That is the outcome that constant exists to prevent.
  *
  * So the gap stays, and what it costs is stated here rather than left for somebody to derive by
- * dividing one constant by the other. What is NOT yet resolved is that the person who uploads the
- * file is not told — see `MAX_EXTRACTED_CHARACTERS`.
+ * dividing one constant by the other. The person who uploads a file that may be cut is warned in
+ * the composer tile (`mayBeTruncatedForModel`, `composer/attachment-strip.tsx`).
  */
 export const MAX_FILE_BYTES = 1024 * 1024;
 
@@ -73,24 +73,18 @@ export const MAX_FILE_BYTES = 1024 * 1024;
  * tokens, which every model this deployment targets can hold alongside a conversation. Text past
  * this point is cut and the part says so, rather than being silently dropped.
  *
- * THE PART SAYS SO TO THE MODEL. NOBODY SAYS SO TO THE PERSON WHO ATTACHED THE FILE.
+ * THE PART SAYS SO TO THE MODEL, AND THE COMPOSER TILE SAYS SO TO THE PERSON.
  *
  * `extractDocumentText` (`server/src/channels/attachment-parts.ts`) appends
  * `[attachment truncated at 120000 characters]` to what it sends, so the model is never left
- * answering questions about a file it read only part of without knowing. That is half the promise.
- * The other half is not kept: this ceiling is 120,000 while `MAX_FILE_BYTES` above is 1,048,576, so
- * a 1 MB CSV is accepted at pick time, uploaded whole, shown as a `1.0MB` tile — and then read by
- * the model as roughly its first eighth, with nothing anywhere in the UI saying so. Somebody who
- * asks "how many rows have status=failed" gets a confident answer about the part that fit.
- *
- * That is a real gap and it is recorded rather than fixed here, because the fix is a composer
- * change and this file is only where the number lives. What the composer needs is already exported:
- * a file whose SIZE IN BYTES exceeds this constant may be truncated, and one at or under it cannot
- * be. That direction is exact rather than approximate — UTF-8 spends at least one byte per code
- * point, so a file of N bytes can never decode to more than N characters — which makes
- * `file.size > MAX_EXTRACTED_CHARACTERS` a warning that never fires on a file that will arrive
- * whole. It is deliberately a "may", since the same byte count is fewer characters in any script
- * that costs more than a byte each.
+ * answering questions about a file it read only part of without knowing. On the upload side,
+ * `mayBeTruncatedForModel` (`composer/attachment-strip.tsx`) warns on the tile when a file's SIZE
+ * IN BYTES exceeds this constant, because such a file may be cut while one at or under it cannot
+ * be — UTF-8 spends at least one byte per code point, so N bytes never decode to more than N
+ * characters. It is deliberately a "may", since the same byte count is fewer characters in any
+ * script that costs more than a byte each. This ceiling is 120,000 while `MAX_FILE_BYTES` above is
+ * 1,048,576, so a 1 MB CSV is accepted, uploaded whole, and read by the model as roughly its first
+ * eighth; the warning is what keeps the person from reading that answer as the whole file.
  */
 export const MAX_EXTRACTED_CHARACTERS = 120_000;
 

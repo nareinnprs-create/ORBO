@@ -23,6 +23,39 @@ export function setPersonRoleMutationOptions(queryClient: QueryClient) {
   });
 }
 
+export type DsrEraseResult = {
+  userId: string;
+  email: string;
+  accountRemoved: boolean;
+  erased: Record<string, number>;
+};
+
+/**
+ * Data-subject erasure for one person. `confirmEmail` must be their address; `includeAccount`
+ * true also deletes the user row and everything that cascades from it (the audit trail is kept).
+ */
+export function erasePersonDataMutationOptions() {
+  return mutationOptions({
+    mutationFn: (variables: {
+      userId: string;
+      confirmEmail: string;
+      includeAccount: boolean;
+    }): Promise<DsrEraseResult> =>
+      client(
+        `/api/admin/enterprise/people/${encodeURIComponent(variables.userId)}/dsr/erase`,
+        "erased",
+        {
+          method: "POST",
+          body: {
+            confirmEmail: variables.confirmEmail,
+            includeAccount: variables.includeAccount,
+          },
+          fallback: "The erasure could not be completed.",
+        },
+      ),
+  });
+}
+
 /**
  * Remove somebody's access, or give it back.
  *

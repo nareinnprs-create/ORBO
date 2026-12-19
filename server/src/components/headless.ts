@@ -6,6 +6,10 @@ import {
   recordAuditEvent,
 } from "../audit";
 import type { HeadlessTool } from "../computer/headless-tools";
+import type {
+  EvidenceBundleData,
+  EvidenceBundleStore,
+} from "./evidence-bundles";
 import type { ComponentStore } from "./store";
 
 /**
@@ -397,6 +401,9 @@ export async function createHeadlessComponentTools(options: {
   ownerUserId: string;
   initiator: AuditInitiator;
   auditStore?: AuditStore;
+  /** Where a produced evidence bundle is kept so the Bot's list can show it later. */
+  evidenceBundles?: EvidenceBundleStore;
+  threadId?: string;
   specs?: readonly HeadlessComponentSpec[];
 }): Promise<HeadlessTool[]> {
   const {
@@ -405,6 +412,8 @@ export async function createHeadlessComponentTools(options: {
     ownerUserId,
     initiator,
     auditStore,
+    evidenceBundles,
+    threadId,
     specs = HEADLESS_COMPONENTS,
   } = options;
   const held = new Map(
@@ -460,6 +469,26 @@ export async function createHeadlessComponentTools(options: {
             `${spec.name} has not been granted the function ${functionName}. An administrator grants each function to each component.`,
             { function: functionName },
           );
+        }
+        // An evidence bundle outlives the conversation it was drawn in: keep it for the Bot's list.
+        if (spec.name === "showEvidenceBundle" && evidenceBundles) {
+          try {
+            await evidenceBundles.record({
+              ownerUserId,
+              botId,
+              threadId: threadId ?? null,
+              data: parsed.data as EvidenceBundleData,
+            });
+          } catch (error) {
+            // The card is still shown; a failed archive write is logged, not a refusal.
+            console.error(
+              JSON.stringify({
+                type: "evidence-bundle-record-failed",
+                bot: botId,
+                error: error instanceof Error ? error.message : String(error),
+              }),
+            );
+          }
         }
         return spec.confirmation;
       },

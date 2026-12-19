@@ -1,5 +1,5 @@
 /**
- * PDF inspect + fill, ported from the OpenMuse pipeline (23 §1, §2.3).
+ * PDF inspect + fill, ported from the legacy documents pipeline (23 §1, §2.3).
  *
  * Contract preserved verbatim: nonempty `%PDF-` bytes up to 10 MiB, 1–500 pages,
  * encrypted and XFA forms refused with their own sentences, only text and checkbox

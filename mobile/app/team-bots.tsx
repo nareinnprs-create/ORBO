@@ -42,7 +42,7 @@ export default function TeamBotsScreen() {
         Bots published to your team. Each chat with one is private to you.
       </Text>
       <Problem message={action.error || team.error} />
-      <Section title="Published">
+      <Section title="teamBots.published">
         {team.data && team.data.teamBots.length === 0 && (
           <Text style={muted}>No Team Bots yet.</Text>
         )}
@@ -102,7 +102,7 @@ export default function TeamBotsScreen() {
           </View>
         ))}
       </Section>
-      <Section title="Your Bots not published yet">
+      <Section title="teamBots.notPublished">
         {team.data && team.data.publishable.length === 0 && (
           <Text style={muted}>All of your Bots are published.</Text>
         )}

@@ -2,15 +2,16 @@
  * Legacy conversation identity → `threads` one-shot ETL (fixture-based, pure) — TD-07.
  *
  * Absorbs the two legacy conversation tables into the superset `threads` table per
- * 01 §6: OpenDots `thread_bindings` (`dotId`→`agent_id`, `ownerId`→`owner_user_id`) and
- * OpenMuse `conversations` (owner string→`owner_user_id`). Pure function over JSON: no
+ * 01 §6: legacy `thread_bindings` (`dotId`→`agent_id`, `ownerId`→`owner_user_id`) and
+ * legacy `conversations` (owner string→`owner_user_id`). Pure function over JSON: no
  * database reads or writes. The caller inserts the returned rows and records the report.
  *
  * Mapping decisions (01 §6 + threads.ts header + TD-07):
  * - `id` → prefixed `legacy-<source>-<id>` (capped at 200 chars), so an imported row can
  *   never collide with a live one or with another imported record. `source` records
  *   which legacy system minted the row (`"legacy"` per the register; `thread_bindings`
- *   rows keep `"opendots"` so the origin survives — still a legacy row).
+ *   rows keep `"opendots"` — the stored value the importer and tests pin — still a
+ *   legacy row).
  * - `dotId` (thread_bindings) / `agentId` (conversations, optional) → `agentId`; `null`
  *   when absent. The column is nullable; the caller's foreign keys decide whether the
  *   referenced agent/user exists (no repair, skipped by the DB, never truncated).
@@ -19,8 +20,8 @@
  *   NOT NULL; a legacy row without a title still names a conversation).
  * - `learningContainerId` → kept verbatim after the shared learning-container slug rule
  *   (same rule dots-import enforces); absent/empty → null; a bad slug skips the record.
- * - `threadId` (conversations) is NOT imported: it names a legacy OpenMuse thread that
- *   has no row here. `channelId` stays null — neither legacy source had a channel.
+ * - `threadId` (conversations) is NOT imported: it names a legacy conversation thread
+ *   that has no row here. `channelId` stays null — neither legacy source had a channel.
  * - Timestamps: epoch-ms number, ISO string, or absent → `now` option (or import time).
  */
 

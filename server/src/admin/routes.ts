@@ -185,6 +185,7 @@ function providerSummary(row: typeof ssoProviders.$inferSelect) {
     issuer: row.issuer,
     domain: row.domain,
     protocol: row.samlConfig ? ("saml" as const) : ("oidc" as const),
+    registeredBy: row.userId,
   };
 }
 

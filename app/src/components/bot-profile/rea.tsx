@@ -20,6 +20,7 @@ import { ErrorState, LoadingState } from "@/components/ui/states";
 import { Switch } from "@/components/ui/switch";
 import type { AgentProfile } from "@/lib/agents/queries";
 import { currentUserQueryOptions } from "@/lib/auth/queries";
+import { evidenceBundlesQueryOptions } from "@/lib/components/queries";
 import { setPluginGrantMutationOptions } from "@/lib/plugins/mutations";
 import {
   type PluginTool,
@@ -189,6 +190,58 @@ export function ReaSections({ agent }: { agent: AgentProfile }) {
             );
           })}
         </>
+      )}
+    </PageSection>
+  );
+}
+
+/**
+ * Evidence bundles this Bot produced in headless turns (`showEvidenceBundle`), newest first.
+ * Written where the bundle is produced and listed per Bot and owner; a bundle drawn in a live
+ * conversation still shows from its transcript.
+ */
+export function EvidenceBundlesSection({ agentId }: { agentId: string }) {
+  const bundles = useQuery(evidenceBundlesQueryOptions(agentId));
+  return (
+    <PageSection
+      title="Evidence bundles"
+      description="Findings this Bot recorded in background turns: what was analysed and the files behind it."
+    >
+      {bundles.isPending ? (
+        <LoadingState label="Reading evidence bundles…" />
+      ) : bundles.error ? (
+        <ErrorState>Evidence bundles could not be loaded.</ErrorState>
+      ) : bundles.data.length === 0 ? (
+        <PageEmpty>No evidence bundles recorded yet.</PageEmpty>
+      ) : (
+        <PageRows>
+          {bundles.data.map((bundle, index) => (
+            <Fragment key={bundle.id}>
+              {index > 0 ? <Separator /> : null}
+              <Item size="sm">
+                <ItemMedia variant="icon">
+                  <IconBinary />
+                </ItemMedia>
+                <ItemContent>
+                  <ItemTitle>{bundle.title}</ItemTitle>
+                  <ItemDescription className="line-clamp-none">
+                    {bundle.summary}
+                  </ItemDescription>
+                  {bundle.files.length > 0 ? (
+                    <p className="mt-1 font-mono text-muted-foreground text-xs">
+                      {bundle.files.map((file) => file.name).join(" · ")}
+                    </p>
+                  ) : null}
+                </ItemContent>
+                <ItemActions>
+                  <span className="text-muted-foreground text-xs">
+                    {new Date(bundle.createdAt).toLocaleDateString()}
+                  </span>
+                </ItemActions>
+              </Item>
+            </Fragment>
+          ))}
+        </PageRows>
       )}
     </PageSection>
   );

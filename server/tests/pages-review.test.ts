@@ -11,6 +11,7 @@ import { PageError } from "../src/pages/errors";
 import {
   createReviewRoutes,
   type ReviewStore,
+  reviewSpacePageTool,
 } from "../src/pages/review-routes";
 import { pageRoutesError } from "../src/pages/routes";
 import type { PageRecord, ReviewReceipt } from "../src/pages/store";
@@ -137,6 +138,13 @@ function reviewStore(state: State): ReviewStore {
     },
     async threadOwner(threadId: string) {
       return threadId === "thread-1" ? actor.id : null;
+    },
+    async pageForThread(_owner: string, threadId: string) {
+      return (
+        [...state.pages.values()].find(
+          (page) => page.sourceThreadId === threadId,
+        ) ?? null
+      );
     },
   };
   return {
@@ -285,6 +293,8 @@ test("another person's thread or a bad draft is refused", async () => {
     "/api/pages/thread-2/reviewed-page/call-1",
   );
   expect(otherThread.status).toBe(404);
+  const otherPage = await app.request("/api/pages/thread-2/page");
+  expect(otherPage.status).toBe(404);
   const badDraft = await app.request("/api/pages/thread-1/reviewed-page", {
     method: "POST",
     body: JSON.stringify({
@@ -296,4 +306,34 @@ test("another person's thread or a bad draft is refused", async () => {
     headers: { "content-type": "application/json" },
   });
   expect(badDraft.status).toBe(400);
+});
+
+test("GET /:threadId/page returns the page the thread minted, or null", async () => {
+  const state = initial();
+  const app = routesFor(reviewStore(state));
+  const none = await app.request("/api/pages/thread-1/page");
+  expect(none.status).toBe(200);
+  expect(await none.json()).toEqual({ page: null });
+
+  const saved = await app.request("/api/pages/thread-1/reviewed-page", {
+    method: "POST",
+    body: JSON.stringify({ ...draft, toolCallId: "call-1" }),
+    headers: { "content-type": "application/json" },
+  });
+  const page = (await saved.json()) as PageRecord;
+  const found = await app.request("/api/pages/thread-1/page");
+  expect(found.status).toBe(200);
+  const body = (await found.json()) as { page: PageRecord | null };
+  expect(body.page?.id).toBe(page.id);
+});
+
+test("review_space_page tool validates the draft and reports it pending", async () => {
+  const tool = reviewSpacePageTool({});
+  expect(tool.name).toBe("review_space_page");
+  const ok = await tool.execute({ ...draft, extra: true });
+  expect(ok.startsWith("Refused.")).toBe(true);
+  const accepted = await tool.execute({ ...draft });
+  expect(JSON.parse(accepted)).toEqual(draft);
+  const refused = await tool.execute({ title: "", content: "x", spaceId: "s" });
+  expect(refused.startsWith("Refused.")).toBe(true);
 });

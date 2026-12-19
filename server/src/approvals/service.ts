@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { PERSON_INITIATOR } from "../audit";
 import { HeadlessToolSuspension } from "../computer/headless-tools";
+import { approvalKindOf, connectorRefOf } from "./interop";
 import {
   decideAction,
   effectiveHostCommandPolicy,
@@ -693,6 +694,12 @@ function publicApproval(request: ApprovalRecord) {
   const { action, ...record } = request;
   return {
     ...record,
+    // Fakes written before slice 2 omit the columns; derive them the way `store.open` writes them.
+    approvalKind: request.approvalKind ?? approvalKindOf(action.toolRef),
+    connectorRef:
+      request.connectorRef === undefined
+        ? connectorRefOf(action.target)
+        : request.connectorRef,
     result: request.result ? { error: request.result.error } : null,
     action: {
       botId: action.botId,

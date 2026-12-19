@@ -68,19 +68,32 @@ const AFTER_ONE_FOLLOW_TICK_MS = 1_600;
 /** A cold Chromium launch here takes under two seconds; this leaves room on a slower machine. */
 const LAUNCH_MS = 8_000;
 
-/** A page that writes every key it receives into the body, so input that lands is readable back. */
-const TYPING_PAGE =
-  "data:text/html," +
-  encodeURIComponent(
-    "<body>start</body><script>addEventListener('keydown',e=>{document.body.textContent+=e.key})</script>",
-  );
+/**
+ * The two fixture pages, served over loopback HTTP rather than as `data:` URLs: `/navigate` refuses
+ * anything that is not http(s), so a `data:` target is answered 400 and the page never leaves
+ * about:blank.
+ */
+const TYPING_HTML =
+  "<body>start</body><script>addEventListener('keydown',e=>{document.body.textContent+=e.key})</script>";
+const TEXT_FIELD_HTML =
+  "<input autofocus><output>empty</output><script>const input=document.querySelector('input');const output=document.querySelector('output');input.addEventListener('input',()=>output.textContent=input.value||'empty')</script>";
 
+const site = Bun.serve({
+  hostname: "127.0.0.1",
+  port: 0,
+  fetch(request) {
+    const { pathname } = new URL(request.url);
+    const html = pathname === "/typing" ? TYPING_HTML : TEXT_FIELD_HTML;
+    return new Response(html, {
+      headers: { "content-type": "text/html; charset=utf-8" },
+    });
+  },
+});
+const PAGE_ORIGIN = `http://127.0.0.1:${site.port}`;
+/** A page that writes every key it receives into the body, so input that lands is readable back. */
+const TYPING_PAGE = `${PAGE_ORIGIN}/typing`;
 /** A focused field whose value becomes page text, so character insertion is observable via /read. */
-const TEXT_FIELD_PAGE =
-  "data:text/html," +
-  encodeURIComponent(
-    "<input autofocus><output>empty</output><script>const input=document.querySelector('input');const output=document.querySelector('output');input.addEventListener('input',()=>output.textContent=input.value||'empty')</script>",
-  );
+const TEXT_FIELD_PAGE = `${PAGE_ORIGIN}/field`;
 
 let root = "";
 let closing: Array<() => void> = [];
@@ -160,6 +173,16 @@ function watch(botId: string): Frames {
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+/**
+ * A key-down message shaped the way the surface sends it.
+ *
+ * `{type:"key", key}` alone is refused by request validation ("A key message needs an event.")
+ * before reaching the ownership or control checks these tests exist to exercise.
+ */
+function keyDown(key: string, code: string) {
+  return JSON.stringify({ type: "key", event: "down", key, code, text: key });
+}
+
 /** Wait for something to become true, rather than sleeping a guessed amount and hoping. */
 async function until(
   what: () => boolean,
@@ -205,11 +228,15 @@ beforeAll(async () => {
   process.env.PORT = String(port);
   process.env.PROFILES_DIR = join(root, "profiles");
   process.env.WORKSPACE_DIR = join(root, "workspace");
+  // No API server pushes this computer a network policy, so it browses before one arrives (same as
+  // demonstration-live.test.ts); otherwise the fixture page's loopback navigate is refused.
+  process.env.EGRESS_POLICY_REQUIRED = "0";
   await mkdir(join(root, "profiles"), { recursive: true });
   // After the environment is set, because the module reads it while it loads, and behind the flag,
   // because this is the import that needs Playwright present.
   await import("../src/index");
-});
+  // A cold Playwright import on Windows can exceed the default 5s hook budget.
+}, 60_000);
 
 afterAll(async () => {
   if (!asked) return;
@@ -231,6 +258,7 @@ afterAll(async () => {
       () => undefined,
     );
   }
+  site.stop(true);
   await rm(root, { recursive: true, force: true });
   // Generous, because it is stopping real browsers: the default hook budget is shorter than a
   // Chromium shutdown and the file would fail on its own cleanup rather than on anything it tested.
@@ -278,7 +306,7 @@ describe.skipIf(!asked)("a socket that another connection replaced", () => {
     await second.casting;
 
     await takeControl(botId);
-    first.socket.send(JSON.stringify({ type: "key", key: "z" }));
+    first.socket.send(keyDown("z", "KeyZ"));
 
     // The exact refusal, not merely some error. Dispatching through a cast the sender does not own
     // also fails, and fails loudly, so "an error arrived" passes just as well when the ownership
@@ -320,7 +348,7 @@ describe.skipIf(!asked)("a superseded socket closing later", () => {
     // The survivor still owns the screen, and the proof is that its typing arrives: a cast that was
     // stopped underneath it, or an ownership it quietly lost, would refuse this instead.
     await takeControl(botId);
-    second.socket.send(JSON.stringify({ type: "key", key: "k" }));
+    second.socket.send(keyDown("k", "KeyK"));
 
     let landed = "";
     await until(
@@ -424,7 +452,9 @@ describe.skipIf(!asked)(
       const viewer = watch(botId);
       await viewer.casting;
 
-      viewer.socket.send(JSON.stringify({ type: "key", key: "q" }));
+      // A well-formed key message: a bare `{type:"key", key}` is refused by request validation
+      // ("A key message needs an event.") before the control check this test is about is reached.
+      viewer.socket.send(keyDown("q", "KeyQ"));
 
       await until(
         () => viewer.errors.length > 0,
@@ -489,7 +519,7 @@ describe.skipIf(!asked)("typing into a screen that is still opening", () => {
     const viewer = watch(botId);
     // Only connected, deliberately: the browser is still starting, so no cast exists yet.
     await viewer.connected;
-    viewer.socket.send(JSON.stringify({ type: "key", key: "s" }));
+    viewer.socket.send(keyDown("s", "KeyS"));
 
     await until(
       () => viewer.errors.length > 0,

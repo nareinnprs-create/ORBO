@@ -135,6 +135,24 @@ if [ -z "$ORBO_AGENT_TOOL_TOKEN" ]; then
 fi
 export ORBO_AGENT_TOOL_TOKEN
 
+# The secret the research browser worker answers to. Generated once and written to .env like the
+# two above: the Compose file requires it, and the worker refuses to boot without a 24+ char value.
+BROWSER_SECRET="$(setting BROWSER_SECRET "")"
+if [ -z "$BROWSER_SECRET" ]; then
+  SECRETS_ROTATED=true
+  BROWSER_SECRET="$(openssl rand -base64 32)"
+  if grep -qE '^BROWSER_SECRET=' "$ROOT/.env"; then
+    tmp="$(mktemp)"
+    grep -vE '^BROWSER_SECRET=' "$ROOT/.env" > "$tmp"
+    printf 'BROWSER_SECRET=%s\n' "$BROWSER_SECRET" >> "$tmp"
+    mv "$tmp" "$ROOT/.env"
+  else
+    printf '\nBROWSER_SECRET=%s\n' "$BROWSER_SECRET" >> "$ROOT/.env"
+  fi
+  printf '\033[2m%s\033[0m\n' "Generated BROWSER_SECRET and wrote it to .env."
+fi
+export BROWSER_SECRET
+
 green() { printf '\033[32m%s\033[0m\n' "$1"; }
 red()   { printf '\033[31m%s\033[0m\n' "$1"; }
 info()  { printf '\033[2m%s\033[0m\n' "$1"; }
@@ -242,6 +260,7 @@ fi
 # changed, so naming them all costs a comparison and buys the guarantee that what is running is what
 # this run configured.
 SERVICES+=(orbo-computer)
+SERVICES+=(orbo-browser)
 # The managed coworker uses LangGraph. The separate legacy sample only accepts OpenAI keys,
 # so requiring it would prevent an Anthropic-only deployment from reaching its managed Bot.
 if [ "$BOT_PROVIDER" = "anthropic" ]; then
@@ -265,6 +284,7 @@ if ! docker compose -f deploy/compose/docker-compose.yml run --rm --build migrat
   exit 1
 fi
 wait_for "http://localhost:$ORBO_COMPUTER_PORT/health" "orbo-computer"
+wait_for "http://localhost:${ORBO_BROWSER_PORT:-4311}/health" "orbo-browser"
 if [ "$BOT_PROVIDER" != "anthropic" ]; then
   wait_for "http://localhost:$BOT_PORT/health" "orbo-bot"
 fi

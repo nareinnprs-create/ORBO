@@ -95,6 +95,10 @@ export type ApprovalRecord = {
   id: string;
   ownerUserId: string;
   action: ApprovalAction;
+  /** Which upstream family opened it (slice 2): `action` for an ActionProposal, `mcp` for mcp_approvals. */
+  approvalKind?: "tool" | "mcp" | "action";
+  /** The connection the call is bound to, when it names one. */
+  connectorRef?: string | null;
   status: "pending" | "approved" | "denied" | "consumed" | "completed";
   decision: ApprovalDecision | null;
   result: { content: string; error?: string } | null;

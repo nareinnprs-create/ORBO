@@ -10,24 +10,31 @@
  * its brief); `run: false` only enqueues for a worker sweep. A live run needs the caller to be
  * allowed to act as the bot (`canUseBot`), the same check the computer routes use.
  */
+import { and, desc, eq, like } from "drizzle-orm";
 import { Hono, type MiddlewareHandler } from "hono";
 import { bodyLimit } from "hono/body-limit";
 
 import type { BotAccessCheck } from "../agents/profile-policy";
 import type { AppVariables } from "../auth/guards";
+import type { Database } from "../db/client";
+import { tasks } from "../db/schema/work";
 import type { WorkQueue } from "./queue";
 import {
+  RESEARCH_PRODUCER_KIND,
   type ResearchConfig,
   type ResearchRequest,
+  type ResearchResult,
   type ResearchTransport,
   runResearchTask,
 } from "./research";
 import { offerResearch, type ResearchPayload } from "./research-runner";
-import type { TaskLedger } from "./tasks";
+import type { Task, TaskLedger, TaskReceipt, TaskRun } from "./tasks";
 
 export type ResearchRoutesDeps = {
   ledger: TaskLedger;
   queue: WorkQueue;
+  /** Reads the task rows for `GET /api/research`; absent, the list endpoint answers empty. */
+  database?: Pick<Database, "select">;
   canUseBot: BotAccessCheck;
   transport: ResearchTransport;
   /** Live research is only offered when the deployment configured a connector or the browser. */
@@ -83,6 +90,50 @@ function parseBody(input: unknown): {
   };
 }
 
+export type ResearchRunSummary = {
+  task: Task;
+  run: TaskRun | null;
+  receipt: TaskReceipt | null;
+  /** The brief as the run recorded it; the ledger stores the title, the brief and the sources. */
+  brief?: {
+    text: string;
+    sources: ResearchResult["sources"];
+    limitations: string[];
+    sample: boolean;
+  };
+  error?: string;
+};
+
+export type ResearchListPage = { runs: ResearchRunSummary[] };
+
+/** What `runResearchTask` writes into the receipt detail for a research run: one JSON line. */
+export function receiptDetail(result: ResearchResult): string {
+  return JSON.stringify({
+    text: result.text,
+    sources: result.sources,
+    limitations: result.limitations,
+    sample: result.sample,
+  });
+}
+
+function parseReceiptDetail(
+  detail: string,
+): ResearchRunSummary["brief"] | undefined {
+  try {
+    const value = JSON.parse(detail) as Partial<ResearchRunSummary["brief"]>;
+    if (typeof value?.text === "string" && Array.isArray(value.sources))
+      return {
+        text: value.text,
+        sources: value.sources,
+        limitations: Array.isArray(value.limitations) ? value.limitations : [],
+        sample: value.sample === true,
+      };
+  } catch {
+    // A plain-text receipt (older rows, or the failure receipt): no brief to read back.
+  }
+  return undefined;
+}
+
 export function createResearchRoutes(
   deps: Omit<ResearchRoutesDeps, "requireUser">,
   requireUser: MiddlewareHandler<{ Variables: AppVariables }>,
@@ -129,12 +180,19 @@ export function createResearchRoutes(
         "Live research is not configured on this deployment.",
         400,
       );
-    const key = `research:${crypto.randomUUID()}`;
+    // The actor id rides in the key so `GET /api/research` can scope the list without a join.
+    const key = `research:${actor.id}:${crypto.randomUUID()}`;
+    // The queue payload lands in `work_items.payload`, so the browser secret stays out of it:
+    // the sweep reads the deployment's browser config from its own environment instead.
+    const queuedConfig: ResearchConfig = {
+      mode: config.mode,
+      ...(config.provider ? { provider: config.provider } : {}),
+    };
     const payload: ResearchPayload = {
       objective: request.objective,
       botId: request.botId,
       actorId: actor.id,
-      config: { ...config },
+      config: queuedConfig,
       ...(request.sessionId ? { sessionId: request.sessionId } : {}),
       ...(request.requestedUrls
         ? { requestedUrls: request.requestedUrls }
@@ -155,6 +213,11 @@ export function createResearchRoutes(
     if (request.mode === "live" && config.provider !== "browser")
       input.transport = deps.transport;
     const result = await runResearchTask(input);
+    // Replace the plain-text receipt detail with the brief itself, so the list can show it later.
+    if (result.result && result.run.status === "succeeded")
+      await deps.ledger
+        .setReceiptDetail?.(result.receipt.id, receiptDetail(result.result))
+        .catch(() => undefined);
     return context.json(
       {
         task: result.task,
@@ -164,6 +227,44 @@ export function createResearchRoutes(
       },
       result.run.status === "succeeded" ? 200 : 502,
     );
+  });
+
+  routes.get("/", async (context) => {
+    const actor = context.var.actor;
+    if (!deps.database) return context.json({ runs: [] });
+    const rows = await deps.database
+      .select()
+      .from(tasks)
+      .where(
+        and(
+          eq(tasks.producerKind, RESEARCH_PRODUCER_KIND),
+          like(tasks.key, `research:${actor.id}:%`),
+        ),
+      )
+      .orderBy(desc(tasks.createdAt))
+      .limit(25);
+    const runs: ResearchRunSummary[] = [];
+    for (const row of rows) {
+      const task: Task = {
+        id: row.id,
+        key: row.key,
+        producer: { kind: row.producerKind, id: row.producerId },
+        scheduledFor: row.scheduledFor,
+        status: row.status,
+        createdAt: row.createdAt,
+      };
+      const run = await deps.ledger.runForTask(row.id);
+      const receipt = run ? await deps.ledger.receiptForRun(run.id) : null;
+      const brief = receipt ? parseReceiptDetail(receipt.detail) : undefined;
+      runs.push({
+        task,
+        run,
+        receipt,
+        ...(brief ? { brief } : {}),
+        ...(run?.error ? { error: run.error } : {}),
+      });
+    }
+    return context.json({ runs });
   });
 
   routes.get("/:taskId", async (context) => {

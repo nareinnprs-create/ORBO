@@ -128,6 +128,15 @@ and the fix would not be available.
 `ORBO_COMPUTER_TOKEN` is generated at start if you do not set one. Both processes that need it are inside
 the container, so there is nothing to share it with.
 
+**Research browser worker (Compose).** `deploy/compose/docker-compose.yml` ships an `orbo-browser`
+service (`apps/browser/Dockerfile`, loopback `ORBO_BROWSER_PORT`, default 4311) that answers the
+server's `provider: "browser"` live-research path with a snapshot-only read of one public page. It
+requires `BROWSER_SECRET` (at least 24 characters; Compose refuses to configure without it and the
+worker refuses to start on a shorter value). Set the same value on the server as `BROWSER_SECRET`,
+and set `ORBO_BROWSER_URL=http://orbo-browser:4311` for a server inside Compose or
+`http://localhost:4311` for one on the host. Queued research (`run: false`) is swept by the API
+process itself; no separate worker is needed.
+
 `ORBO_MANAGED_AGENT_AG_UI_URL` is not required here. The image does not carry `orbo-langgraph` or
 `orbo-bot`. Leave it unset and the shipped Risk Analyst coworker is omitted rather than registered
 against a host that is not there. Set it, with `ORBO_MANAGED_AGENT_TOKEN`, only when a Bot is actually

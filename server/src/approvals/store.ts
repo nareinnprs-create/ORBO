@@ -9,6 +9,7 @@ import {
   approvalTeamSettings,
 } from "../db/schema/approvals";
 import { workItems } from "../db/schema/work";
+import { approvalKindOf, connectorRefOf } from "./interop";
 import {
   type ApprovalAction,
   ApprovalNotFoundError,
@@ -102,6 +103,8 @@ export function createApprovalStore(database: Database): ApprovalStore {
             toolCallId: action.toolCallId,
             actionDigest: action.actionDigest,
             action,
+            approvalKind: approvalKindOf(action.toolRef),
+            connectorRef: connectorRefOf(action.target),
             status: rule ? "approved" : "pending",
             decision: rule ? "allow_always" : null,
             decidedAt: rule ? sql`now()` : null,

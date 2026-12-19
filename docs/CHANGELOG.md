@@ -91,6 +91,29 @@ release to upgrade from). Scope below is only what the 19 `ORBO*` commits on
   when `docker/s6` moved under `deploy/compose/`, and the `Dockerfile` copies
   `/etc/s6-overlay` with no `chmod`. Restoring them needs a central
   `git update-index --chmod=+x`; not applied in this tree.
+- A–E wave (commits `314076b`, `7c69c0e`, `edb807b`):
+  - Wave 3 self-owned copilot layer: `server/src/copilot-layer/` gains `thread-store`,
+    `runtime-http`, `run-lock`, `run-driver`, and `agent-loop` (in-repo
+    `IntelligenceAgentRunner`, `BuiltInAgent`, `AgentLoopAgent`; only the learned-skills
+    registry and one type alias remain from `@copilotkit/runtime` server-side). The app's
+    in-repo `client-runtime` replaces the `@copilotkit/react-core` and
+    `@copilotkit/a2ui-renderer` dependencies, which are removed from `app/package.json` and
+    `bun.lock`. `ORBO_INTELLIGENCE_*` is the env contract (legacy `INTELLIGENCE_*` still
+    accepted); the skill tools are renamed to `orbo_*`; `server/scripts/migrate-transcripts.ts`
+    is the legacy transcript-import CLI.
+  - Spaces/Pages/PDF: pages store, routes and review routes, PDF inspect/fill
+    (`pdf-lib`), and the app spaces editor with autosave, snapshots, and markdown mode.
+  - Finance: spending routes, savings goals, and the app finance panel.
+  - Gmail/Calendar: REST adapters and governed catalogue entries; disconnect route.
+  - `apps/browser`: read-only public-page worker (SSRF guard, budgets, DNS-pinned transport)
+    added as a root workspace with its own Dockerfile; research task kind, runner, and routes.
+  - TD-07/TD-08 legacy importers; spend, feedback, stop, tool-families, and audit-CSV APIs.
+  - Wave 4: join controls, roster/policy acceptance, DSR export+erase, usage metering,
+    `scripts/backup.sh`, audit filters UI, enterprise teamBots, and `docs/rollout.md` +
+    `docs/employee-quickstart.md`. Mobile parity screens (7 bot tabs plus activity and access,
+    creation, settings, onboarding, sign-in, manager, browser consent). Migrations `0059`–`0065`
+    journal/snapshots repaired; `agent-orbo-crewai` child timeout parameter (300 s); composer
+    spreadsheet paste fix; gateway coverage 99.51%.
 
 No operator upgrade action is documented in this range.
 

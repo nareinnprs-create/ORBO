@@ -116,6 +116,7 @@ import {
 } from "./channels/summary";
 import { createThreadIdentity } from "./channels/thread-identity";
 import { createChannelTitler } from "./channels/titler";
+import { createEvidenceBundleStore } from "./components/evidence-bundles";
 import { createSandboxedStore } from "./components/sandboxed";
 import { createComponentStore } from "./components/store";
 import { createComputerGateway } from "./computer/gateway";
@@ -191,7 +192,7 @@ import { memoryTools } from "./memory/tools";
 import { runDueWatchChecks } from "./monitors/store";
 import { createNotificationStore } from "./notifications/routes";
 import { createPdfStore } from "./pages/pdf-store";
-import { createReviewAccess } from "./pages/review-routes";
+import { createReviewAccess, reviewSpacePageTool } from "./pages/review-routes";
 import { createPageStore } from "./pages/store";
 import { createSignInNotifier, createSignInResumer } from "./passwords/resume";
 import { createSignInService } from "./passwords/service";
@@ -284,6 +285,7 @@ import {
   startWorkOfferedListener,
   type WorkOfferedListener,
 } from "./work/queue";
+import { startResearchSweep } from "./work/research-runner";
 import { createTaskLedger } from "./work/tasks";
 
 /**
@@ -395,6 +397,9 @@ const channelEvents = createChannelEventHub();
  * and owns only what may be done with it.
  */
 const componentStore = createComponentStore(database);
+// Evidence bundles Bots produced (`showEvidenceBundle`): written where a bundle is produced,
+// listed per Bot and owner through `/api/evidence-bundles`.
+const evidenceBundleStore = createEvidenceBundleStore(database);
 // Its own connection is held for the life of the process; announced activity from any instance
 // arrives here and is fanned out to connected members.
 const channelActivityListener = await startChannelActivityListener(
@@ -1623,7 +1628,7 @@ const coordinationForActor =
           initiator: assertion?.initiator ?? initiator,
         };
     const tools = await coordination.toolsForRun(run);
-    return tools.map((tool) => ({
+    const coordinationTools = tools.map((tool) => ({
       ...tool,
       execute: async (args: unknown) => {
         if (!args || typeof args !== "object" || Array.isArray(args))
@@ -1660,6 +1665,14 @@ const coordinationForActor =
         return result.text;
       },
     }));
+    // The review-before-save HITL tool: the card approves it and saves through
+    // `/api/pages/:threadId/reviewed-page`, so it is offered to every live run.
+    return [
+      ...coordinationTools,
+      reviewSpacePageTool({
+        ...(run.initiator ? { initiator: run.initiator } : {}),
+      }),
+    ];
   };
 
 /**
@@ -1712,17 +1725,18 @@ const buildAgentFor = async ({
 /*
  * The pair a headless turn is driven through, built ONCE.
  *
- * Not the runtime's own pair: `mountCopilotRuntime` keeps its client and its runner inside
- * `CopilotRuntime` and hands neither back, and reaching into that object would be a worse seam than
- * building our own from the same three settings. Built from `config.runtime.intelligence`, which is
- * required and not optional — `RuntimeCapabilities` has exactly one mode and every Intelligence field
- * with it (`config.ts:10-22`), and `loadConfig` refuses to boot without them — so there is no
- * not-in-Intelligence-mode branch to write here. If a second mode is ever added, THIS is the line that
- * has to grow a guard, and the routine runner must then be left off `createApp` entirely.
+ * Both pieces are in-repo owned: `OrboIntelligence` (`copilot-layer/thread-store.ts`) is the platform
+ * client and `IntelligenceAgentRunner` (`copilot-layer/run-driver.ts`) is the run driver. Built from
+ * `config.runtime.intelligence`, which is required and not optional — `RuntimeCapabilities` has
+ * exactly one mode and every Intelligence field with it (`config.ts`), and `loadConfig` refuses to
+ * boot without them — so there is no not-in-Intelligence-mode branch to write here. If a second mode
+ * is ever added, THIS is the line that has to grow a guard, and the routine runner must then be left
+ * off `createApp` entirely.
  *
- * One runner for the process, reused across firings: it opens a socket per run and holds no idle
- * connection, but its `threads` map is per instance, and a runner per turn would fragment the
- * already-running check that keeps two turns off one thread. See `routines/run-turn.ts`.
+ * One runner for the process, reused across firings: its `threads` map is per instance, and a runner
+ * per turn would fragment the already-running check that keeps two turns off one thread. See
+ * `routines/run-turn.ts`. The run lock is held by `copilot-layer/run-lock.ts` inside `run-turn.ts`;
+ * nothing here reaches into the driver's internals.
  */
 const routineIntelligence = observeIntelligenceAuthentication(
   new OrboIntelligence({
@@ -1731,8 +1745,10 @@ const routineIntelligence = observeIntelligenceAuthentication(
     apiKey: config.runtime.intelligence.apiKey,
   }),
 );
-// In-memory: the headless turn runs the agent in this process and the transcript is persisted by
-// the platform's own thread store, not by a gateway socket the server would have to own.
+// In-memory: the headless turn runs the agent in this process. The transcript is persisted by the
+// platform through the run driver's gateway path when a gateway URL is configured; in-memory mode
+// is the current wiring, so live-gateway transcript persistence must be verified against a real
+// Intelligence gateway (see `routines/run-turn.ts`).
 const routineAgentRunner = new IntelligenceAgentRunner({ inMemory: true });
 
 const routineRunner = createRoutineRunner({
@@ -1741,7 +1757,11 @@ const routineRunner = createRoutineRunner({
   runTurn: createTurnRunner({
     intelligence: routineIntelligence,
     runner: routineAgentRunner,
-    components: { store: componentStore, auditStore: bootAuditStore },
+    components: {
+      store: componentStore,
+      auditStore: bootAuditStore,
+      evidenceBundles: evidenceBundleStore,
+    },
     buildAgentFor,
     toolsForTurn: async ({ ownerUserId, agentId, initiator }) => {
       if (!computerGateway) return [];
@@ -1837,7 +1857,11 @@ const responsibilityEngine: ResponsibilityEngine = createResponsibilityEngine({
     const runner = createTurnRunner({
       intelligence: routineIntelligence,
       runner: routineAgentRunner,
-      components: { store: componentStore, auditStore: bootAuditStore },
+      components: {
+        store: componentStore,
+        auditStore: bootAuditStore,
+        evidenceBundles: evidenceBundleStore,
+      },
       buildAgentFor: (input) => buildAgentFor({ ...input, initiator }),
       toolsForTurn: async () => {
         const actor = await actorFor(context.ownerUserId);
@@ -1953,7 +1977,11 @@ const responsibilityAnswerTurn = ({
   return createTurnRunner({
     intelligence: routineIntelligence,
     runner: routineAgentRunner,
-    components: { store: componentStore, auditStore: bootAuditStore },
+    components: {
+      store: componentStore,
+      auditStore: bootAuditStore,
+      evidenceBundles: evidenceBundleStore,
+    },
     buildAgentFor: (input) => buildAgentFor({ ...input, initiator }),
     toolsForTurn: async () => [
       ...(await approvalComputerTools(
@@ -2047,7 +2075,11 @@ const executeApprovedAction = createApprovedActionExecutor({
 const approvalContinuationRunner = createTurnRunner({
   intelligence: routineIntelligence,
   runner: routineAgentRunner,
-  components: { store: componentStore, auditStore: bootAuditStore },
+  components: {
+    store: componentStore,
+    auditStore: bootAuditStore,
+    evidenceBundles: evidenceBundleStore,
+  },
   buildAgentFor,
   toolsForTurn: async ({ ownerUserId, agentId, initiator }) =>
     approvalComputerTools(ownerUserId, agentId, initiator),
@@ -2432,6 +2464,38 @@ const proactiveSweep = repeatAfterEach(async () => {
   }
 }, 60_000);
 /*
+ * Research as Work (WS-04): `run: false` requests sit on the queue until a sweep claims them.
+ * In the API process, not `worker/`, because a single-replica deployment runs no worker. The
+ * transport is the same governed plugin store the research route uses, and the browser worker is
+ * passed only when both URL and secret are configured.
+ */
+const researchSweep = startResearchSweep({
+  ledger: createTaskLedger(database),
+  queue: createWorkQueue(database),
+  owner: workOwner("research"),
+  transport: {
+    callTool: (input) =>
+      pluginStore.callTool(input as Parameters<typeof pluginStore.callTool>[0]),
+    listForAgent: (botId) => pluginStore.listForAgent(botId),
+    listServers: async () =>
+      (await pluginStore.listServers()).map((server) => ({
+        id: server.id,
+        title: server.title,
+        url: server.url,
+      })),
+  },
+  ...(process.env.ORBO_BROWSER_URL && process.env.BROWSER_SECRET
+    ? {
+        config: {
+          mode: "live" as const,
+          provider: "browser" as const,
+          browserUrl: process.env.ORBO_BROWSER_URL,
+          browserSecret: process.env.BROWSER_SECRET,
+        },
+      }
+    : {}),
+});
+/*
  * Follow-ups a Bot scheduled for itself: one headless turn each, through the same turn runner as a
  * routine, into the person's conversation with that Bot. See agents/wake-up.ts.
  */
@@ -2445,7 +2509,11 @@ const wakeUpRunner = createWakeUpRunner({
   runTurn: createTurnRunner({
     intelligence: routineIntelligence,
     runner: routineAgentRunner,
-    components: { store: componentStore, auditStore: bootAuditStore },
+    components: {
+      store: componentStore,
+      auditStore: bootAuditStore,
+      evidenceBundles: evidenceBundleStore,
+    },
     buildAgentFor,
     toolsForTurn: async ({ ownerUserId, agentId, initiator }) => {
       if (!computerGateway) return [];
@@ -2558,7 +2626,11 @@ const groupConversations = createGroupConversations({
   runTurn: createTurnRunner({
     intelligence: routineIntelligence,
     runner: routineAgentRunner,
-    components: { store: componentStore, auditStore: bootAuditStore },
+    components: {
+      store: componentStore,
+      auditStore: bootAuditStore,
+      evidenceBundles: evidenceBundleStore,
+    },
     buildAgentFor,
     toolsForTurn: async ({ ownerUserId, agentId, initiator }) => {
       if (!computerGateway) return [];
@@ -3035,6 +3107,8 @@ const app = createApp(
   // The same store the boot row uses, so a Bot's own refusal lands in the trail beside its actions.
   bootAuditStore,
   componentStore,
+  // Evidence bundles Bots produced (`showEvidenceBundle`), listed per Bot and owner.
+  evidenceBundleStore,
   // MCP servers and packaged skills. Judged by the same policy the computer actions are, read
   // fresh on every call for the same reason: a rule added a moment ago applies to the next call.
   pluginStore,
@@ -3208,6 +3282,7 @@ const app = createApp(
     research: {
       ledger: createTaskLedger(database),
       queue: createWorkQueue(database),
+      database,
       canUseBot: async (actor, botId) =>
         agentProfileStore
           ? (await agentProfileStore.get(actor, botId)) !== null
@@ -3502,6 +3577,7 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
     wakeUpReaper.stop();
     memorySweep.stop();
     proactiveSweep.stop();
+    researchSweep.stop();
     approvalSweep.stop();
     personResponseSweep.stop();
     groupSweep.stop();

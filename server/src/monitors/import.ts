@@ -1,5 +1,5 @@
 /**
- * OpenMuse → Monitors one-shot ETL (fixture-based, pure) — TD-09 step 3.
+ * Legacy notifications → Monitors one-shot ETL (fixture-based, pure) — TD-09 step 3.
  *
  * Maps legacy `Monitor` records (the `records(owner, kind="monitors", id, data)`
  * rows of 01 §1.2/§2) onto the landed superset tables per 01 §6 ("direct",

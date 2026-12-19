@@ -36,6 +36,33 @@ describe("worker", () => {
     expect(() => createWorker({ secret: "short" })).toThrow(/24 characters/);
   });
 
+  test("returns the text snapshot only when html: false is requested", async () => {
+    const page = {
+      url: "https://example.com/",
+      title: "Example",
+      text: "Visible text",
+      html: "<p>Visible text</p>",
+      contentType: "text/html",
+      status: 200,
+      bytes: 20,
+      requests: 1,
+      redirects: 0,
+      truncated: false,
+    };
+    const handler = createWorker({
+      secret: SECRET,
+      capture: async () => page,
+    });
+    const full = await handler(browse({ url: "https://example.com/" }));
+    expect((await full.json()).html).toBe("<p>Visible text</p>");
+    const snapshot = await handler(
+      browse({ url: "https://example.com/", html: false }),
+    );
+    const body = await snapshot.json();
+    expect(body.text).toBe("Visible text");
+    expect(body.html).toBeUndefined();
+  });
+
   test("health is open and names the worker", async () => {
     const response = await worker()(new Request("http://browser.local/health"));
     expect(response.status).toBe(200);

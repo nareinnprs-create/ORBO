@@ -8,6 +8,7 @@ import {
   timestamp,
   uniqueIndex,
 } from "drizzle-orm/pg-core";
+import type { ApprovalKind } from "../../approvals/interop";
 import type {
   ApprovalAction,
   ApprovalDecision,
@@ -83,6 +84,13 @@ export const approvalRequests = pgTable(
     toolCallId: text("tool_call_id").notNull(),
     actionDigest: text("action_digest").notNull(),
     action: jsonb("action").$type<ApprovalAction>().notNull(),
+    /** Which upstream family opened it: a plain tool call, an MCP per-call approval, or an action proposal. */
+    approvalKind: text("approval_kind")
+      .$type<ApprovalKind>()
+      .notNull()
+      .default("tool"),
+    /** The connection the call is bound to, when it names one (legacy mcp_approvals.connectionId). */
+    connectorRef: text("connector_ref"),
     status: text("status")
       .$type<"pending" | "approved" | "denied" | "consumed" | "completed">()
       .notNull()
@@ -110,6 +118,10 @@ export const approvalRequests = pgTable(
     check(
       "approval_decision_check",
       sql`${table.decision} IN ('allow_once', 'allow_always', 'deny', 'handled')`,
+    ),
+    check(
+      "approval_kind_check",
+      sql`${table.approvalKind} IN ('tool', 'mcp', 'action')`,
     ),
   ],
 );

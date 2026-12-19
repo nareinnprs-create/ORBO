@@ -2,8 +2,7 @@
  * Wave 3 module 7 — client-runtime (barrel).
  *
  * The one import surface the app uses in place of the retired packages. Every symbol the app
- * imported from `@copilotkit/react-core/v2` is re-exported here; the renderer package's names
- * come from `./a2ui`.
+ * imported from the retired client core is re-exported here; the renderer names come from `./a2ui`.
  */
 
 export {

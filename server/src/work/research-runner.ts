@@ -12,6 +12,7 @@
  * is injected so nothing here ever dials a vendor on its own.
  */
 
+import { type Repeating, repeatAfterEach } from "./loop";
 import type { WorkItem, WorkQueue } from "./queue";
 import {
   type ResearchConfig,
@@ -176,4 +177,56 @@ export async function sweepResearch(deps: ResearchRunnerDeps): Promise<number> {
     }
   }
   return items.length;
+}
+
+export type ResearchSweepOptions = {
+  everyMs?: number;
+  /** Timer seam, so the wiring can be driven without waiting in real time. */
+  schedule?: Parameters<typeof repeatAfterEach>[2];
+  log?: (line: Record<string, unknown>) => void;
+};
+
+/**
+ * The production loop: sweep due research items on an interval until stopped.
+ *
+ * Owned by the API process rather than `worker/`: research routes answer in-process and a single
+ * replica deployment runs no worker, so a `run: false` request would otherwise sit on the queue for
+ * ever. A failed sweep is logged and the next one retries; an idle sweep logs nothing.
+ */
+export function startResearchSweep(
+  deps: ResearchRunnerDeps,
+  options: ResearchSweepOptions = {},
+): Repeating {
+  const log =
+    options.log ??
+    ((line) =>
+      console.info(JSON.stringify({ type: "research-sweep", ...line })));
+  return repeatAfterEach(
+    async () => {
+      try {
+        const claimed = await sweepResearch({
+          ...deps,
+          onError:
+            deps.onError ??
+            ((error, item) =>
+              log({
+                event: "item-error",
+                key: item.key,
+                error: error instanceof Error ? error.message : String(error),
+              })),
+        });
+        if (claimed > 0) log({ claimed });
+      } catch (error) {
+        console.error(
+          JSON.stringify({
+            type: "research-sweep-error",
+            error: error instanceof Error ? error.name : "UnknownError",
+            timestamp: new Date().toISOString(),
+          }),
+        );
+      }
+    },
+    options.everyMs ?? 5_000,
+    options.schedule,
+  );
 }

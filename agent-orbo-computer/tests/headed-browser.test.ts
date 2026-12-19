@@ -36,6 +36,20 @@ async function freePort(): Promise<number> {
 let base = "";
 let root = "";
 
+/**
+ * The fixture page is served over loopback HTTP rather than a `data:` URL: `/navigate` refuses
+ * anything that is not http(s), so a `data:` target is answered 400 and never loads.
+ */
+const site = Bun.serve({
+  hostname: "127.0.0.1",
+  port: 0,
+  fetch: () =>
+    new Response(
+      "<body></body><script>document.body.textContent=navigator.userAgent+'\\nwebdriver='+navigator.webdriver</script>",
+      { headers: { "content-type": "text/html; charset=utf-8" } },
+    ),
+});
+
 function api(path: string, init?: RequestInit) {
   return fetch(`${base}${path}`, {
     ...init,
@@ -58,26 +72,24 @@ beforeAll(async () => {
   process.env.PORT = String(port);
   process.env.PROFILES_DIR = join(root, "profiles");
   process.env.WORKSPACE_DIR = join(root, "workspace");
+  // No API server pushes this computer a network policy, so it browses before one arrives.
+  process.env.EGRESS_POLICY_REQUIRED = "0";
   await mkdir(process.env.PROFILES_DIR, { recursive: true });
   await import(`../src/index?headed=${Date.now()}`);
-});
+}, 60_000);
 
 afterAll(async () => {
   if (!asked) return;
   await api("/computers/stop", { method: "POST" }).catch(() => undefined);
+  site.stop(true);
   await rm(root, { recursive: true, force: true });
 }, 30_000);
 
 describe.skipIf(!asked)("a browser a person can take over", () => {
   test("is full Chromium rather than the headless shell", async () => {
-    const page =
-      "data:text/html," +
-      encodeURIComponent(
-        "<body></body><script>document.body.textContent=navigator.userAgent+'\\nwebdriver='+navigator.webdriver</script>",
-      );
     const navigated = await api("/navigate", {
       method: "POST",
-      body: JSON.stringify({ url: page }),
+      body: JSON.stringify({ url: `http://127.0.0.1:${site.port}/` }),
     });
     expect(navigated.status).toBe(200);
 

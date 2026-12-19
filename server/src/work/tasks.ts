@@ -134,6 +134,13 @@ export type TaskLedger = {
   ): Promise<TaskReceipt>;
   runForTask(taskId: string): Promise<TaskRun | null>;
   receiptForRun(runId: string): Promise<TaskReceipt | null>;
+  /**
+   * Replace a receipt's detail with the finished output the producer kept for read-back.
+   *
+   * The detail column is capped for one-line receipts; a stored brief is the producer's own JSON
+   * and is written whole, only after the run has finished and been receipted.
+   */
+  setReceiptDetail?(receiptId: string, detail: string): Promise<void>;
   /** The task a key already names, or null — for reads that re-derive from it. */
   findByKey(key: string): Promise<Task | null>;
   counts(): Promise<{ tasks: number; runs: number; receipts: number }>;
@@ -353,6 +360,15 @@ export function createTaskLedger(
         .where(eq(taskEvents.runId, runId))
         .limit(1);
       return receipt ? toReceipt(receipt) : null;
+    },
+
+    async setReceiptDetail(receiptId, detail) {
+      await database
+        .update(taskEvents)
+        .set({ detail })
+        .where(
+          and(eq(taskEvents.id, receiptId), eq(taskEvents.kind, "receipt")),
+        );
     },
 
     async findByKey(key) {

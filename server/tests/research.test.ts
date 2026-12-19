@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import type { WorkItem, WorkQueue } from "../src/work/queue";
 import {
   configured,
@@ -16,6 +18,7 @@ import {
   offerResearch,
   researchPayload,
   runClaimedResearch,
+  startResearchSweep,
   sweepResearch,
 } from "../src/work/research-runner";
 import type { Task, TaskLedger, TaskReceipt, TaskRun } from "../src/work/tasks";
@@ -767,5 +770,103 @@ describe("research producer and queue runner", () => {
     });
     expect(released).toEqual(["research:q4"]);
     expect(errors).toHaveLength(1);
+  });
+
+  test("startResearchSweep runs due items on its schedule, logs outcomes and stops on stop()", async () => {
+    const { ledger, runs } = memoryLedger();
+    const { queue, finished } = memoryQueue();
+    const { transport } = stubTransport();
+    await offerResearch({
+      queue,
+      key: "research:q5",
+      payload: {
+        objective: "Battery trends",
+        botId: "bot-1",
+        actorId: "actor-1",
+      },
+    });
+    const timers: Array<{ run: () => void; ms: number }> = [];
+    const lines: Record<string, unknown>[] = [];
+    const sweep = startResearchSweep(
+      {
+        queue,
+        ledger,
+        owner: "replica-1",
+        transport,
+        config: { mode: "live" },
+      },
+      {
+        everyMs: 1234,
+        schedule: (run, ms) => {
+          timers.push({ run, ms });
+          return {};
+        },
+        log: (line) => lines.push(line),
+      },
+    );
+    expect(timers).toHaveLength(1);
+    expect(timers[0]?.ms).toBe(1234);
+    timers[0]?.run();
+    await Bun.sleep(10);
+    expect(finished).toEqual(["research:q5"]);
+    expect([...runs.values()][0]?.status).toBe("succeeded");
+    expect(lines).toEqual([{ claimed: 1 }]);
+    // The next tick is scheduled after the run, then stop() ends the loop.
+    expect(timers).toHaveLength(2);
+    sweep.stop();
+    timers[1]?.run();
+    await Bun.sleep(10);
+    expect(timers).toHaveLength(2);
+  });
+
+  test("startResearchSweep logs a failing claim without stopping the loop", async () => {
+    const { ledger } = memoryLedger();
+    const { queue } = memoryQueue();
+    const timers: Array<() => void> = [];
+    const errors: unknown[] = [];
+    const originalError = console.error;
+    console.error = (...args: unknown[]) => errors.push(args);
+    try {
+      startResearchSweep(
+        {
+          queue: {
+            ...queue,
+            claim: async () => {
+              throw new Error("database down");
+            },
+          },
+          ledger,
+          owner: "replica-1",
+        },
+        {
+          schedule: (run) => {
+            timers.push(run);
+            return {};
+          },
+          log: () => {},
+        },
+      );
+      timers[0]?.();
+      await Bun.sleep(10);
+    } finally {
+      console.error = originalError;
+    }
+    expect(timers).toHaveLength(2);
+    expect(
+      errors.some((args) =>
+        JSON.stringify(args).includes("research-sweep-error"),
+      ),
+    ).toBe(true);
+  });
+
+  test("the API process starts the research sweep and stops it on shutdown", () => {
+    const source = readFileSync(
+      join(import.meta.dir, "..", "src", "index.ts"),
+      "utf8",
+    );
+    expect(source).toContain('from "./work/research-runner"');
+    expect(source).toContain("const researchSweep = startResearchSweep({");
+    expect(source).toContain('owner: workOwner("research")');
+    expect(source).toContain("researchSweep.stop();");
   });
 });

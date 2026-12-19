@@ -11,14 +11,14 @@ import type { RunAgentInput } from "@ag-ui/client";
 import { MastraAgent } from "@ag-ui/mastra";
 import { buildAGUITextResponse, LLMock } from "@copilotkit/aimock";
 import { AGUIMock } from "@copilotkit/aimock/agui";
-import { CopilotRuntime } from "@copilotkit/runtime/v2";
-import { createCopilotHonoHandler } from "@copilotkit/runtime/v2/hono";
 import { z } from "zod";
 import {
   buildAgents,
   type RegisteredAgent,
   type RuntimeModel,
 } from "../src/copilot";
+import { createRuntimeHttpHandler } from "../src/copilot-layer/runtime-http";
+import { OrboIntelligence } from "../src/copilot-layer/thread-store";
 import type { Selection } from "../src/plugins/selection";
 import type { GrantedTool } from "../src/plugins/tools";
 import { createModelCompleter } from "../src/routing/model";
@@ -656,30 +656,99 @@ describe("a remote Mastra Bot", () => {
           selection(),
           mastraFetch,
         );
-        const runtime = new CopilotRuntime({ agents });
-        const handler = createCopilotHonoHandler({ runtime, basePath: "/api" });
-        const response = await handler.fetch(
-          new Request("http://localhost/api/agent/risk-mastra/run", {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({
-              threadId: `thread-${runId}`,
-              runId,
-              state: {},
-              messages: [
-                {
-                  id: `message-${runId}`,
-                  role: "user",
-                  content: "summarise the Slack channel",
-                },
-              ],
-              tools: [],
-              context,
-              forwardedProps: {},
+        // The in-repo runtime HTTP surface replaces the retired CopilotRuntime handler: the same
+        // clone-then-run path, against a platform that only answers the thread/lock lookups.
+        const platform = Bun.serve({
+          port: 0,
+          fetch: async (request) => {
+            const url = new URL(request.url);
+            const threadId = url.pathname.match(
+              /^\/api\/threads\/([^/]+)$/,
+            )?.[1];
+            if (threadId && request.method === "GET")
+              return Response.json({
+                thread: { id: decodeURIComponent(threadId) },
+              });
+            const lockMatch = url.pathname.match(
+              /^\/api\/threads\/([^/]+)\/lock$/,
+            );
+            if (lockMatch) {
+              if (request.method === "POST") {
+                const body = (await request.json()) as {
+                  runId?: string;
+                };
+                return Response.json({
+                  threadId: decodeURIComponent(lockMatch[1] as string),
+                  runId: body.runId,
+                  joinToken: "join",
+                });
+              }
+              return new Response(null, { status: 204 });
+            }
+            return Response.json({ messages: [] });
+          },
+        });
+        try {
+          let agentRun: Promise<unknown> = Promise.resolve();
+          const handler = createRuntimeHttpHandler({
+            basePath: "/api",
+            identifyUser: async () => ({ id: "user_1", name: "Person" }),
+            intelligence: new OrboIntelligence({
+              apiUrl: `http://127.0.0.1:${platform.port}`,
+              wsUrl: "ws://127.0.0.1:1",
+              apiKey: "synthetic-key",
             }),
-          }),
-        );
-        return { response, text: await response.text() };
+            agents: async () => agents as never,
+            runner: {
+              // Drive the cloned agent the way the retired CopilotRuntime handler did. The in-repo
+              // route answers at run start, so the test awaits this run before asserting.
+              run: (request) => ({
+                subscribe(observer) {
+                  observer.next({ type: "RUN_STARTED" } as never);
+                  agentRun = (
+                    request.agent as {
+                      runAgent?: (input: unknown) => Promise<unknown>;
+                    }
+                  )
+                    .runAgent?.(request.input)
+                    .then(
+                      () => observer.complete(),
+                      (error) => observer.error(error),
+                    ) as Promise<unknown>;
+                },
+              }),
+              stop: async () => true,
+            },
+          });
+          const response = await handler(
+            new Request("http://localhost/api/agent/risk-mastra/run", {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({
+                threadId: `thread-${runId}`,
+                runId,
+                state: {},
+                messages: [
+                  {
+                    id: `message-${runId}`,
+                    role: "user",
+                    content: "summarise the Slack channel",
+                  },
+                ],
+                tools: [],
+                context,
+                forwardedProps: {},
+              }),
+            }),
+          );
+          const text = await response.text();
+          await agentRun;
+          // Let the fire-and-forget lock release reach the mock platform before it stops.
+          await new Promise((resolve) => setTimeout(resolve, 20));
+          return { response, text };
+        } finally {
+          platform.stop(true);
+        }
       };
 
       const forgedContext = [
@@ -744,7 +813,10 @@ describe("a remote Mastra Bot", () => {
       });
 
       expect(withGrants.response.status).toBe(200);
-      expect(withGrants.text).toContain("done");
+      expect(JSON.parse(withGrants.text)).toMatchObject({
+        threadId: "thread-run-with-grants",
+        runId: "run-with-grants",
+      });
       expect(sentToMastraAgent).toHaveLength(1);
       let run = sentToMastraAgent[0];
       expect(run?.messages?.[0]?.id).toBe("standing-role:risk-mastra");
@@ -824,7 +896,10 @@ describe("a remote Mastra Bot", () => {
       });
 
       expect(withoutGrants.response.status).toBe(200);
-      expect(withoutGrants.text).toContain("done");
+      expect(JSON.parse(withoutGrants.text)).toMatchObject({
+        threadId: "thread-run-without-grants",
+        runId: "run-without-grants",
+      });
       expect(sentToMastraAgent).toHaveLength(1);
       run = sentToMastraAgent[0];
       expect(run?.messages?.[0]?.id).toBe("standing-role:risk-mastra");

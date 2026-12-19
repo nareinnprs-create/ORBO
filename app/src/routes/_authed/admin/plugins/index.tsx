@@ -1,6 +1,8 @@
 import {
+  IconBrandGmail,
   IconBrandGoogleDrive,
   IconBrandNotion,
+  IconCalendar,
   IconChevronRight,
   IconPlug,
 } from "@tabler/icons-react";
@@ -51,11 +53,13 @@ export const Route = createFileRoute("/_authed/admin/plugins/")({
  * A vendor's own mark where there is one, and a plug where there is not.
  *
  * The fallback covers a server an administrator added by URL, which has no catalogue entry and so no
- * mark of its own — and it would cover a catalogue vendor Tabler ships no brand for. Only Drive is in
- * the catalogue today, and Tabler has it.
+ * mark of its own — and it would cover a catalogue vendor Tabler ships no brand for. Drive, Gmail,
+ * Calendar and Notion are the vendors in the catalogue, and Tabler has a mark for each.
  */
 const MARKS: Record<string, React.ComponentType<{ className?: string }>> = {
   "google-drive": IconBrandGoogleDrive,
+  gmail: IconBrandGmail,
+  calendar: IconCalendar,
   notion: IconBrandNotion,
 };
 

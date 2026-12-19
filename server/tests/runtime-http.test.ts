@@ -483,6 +483,78 @@ describe("runtime-http", () => {
     }
   });
 
+  test("lock-heartbeat parity: the HTTP run route uses the shared in-repo heartbeat policy", async () => {
+    // Parity with the routine turn: the driver-owned lock (`run-driver.acquireThreadLock` ->
+    // `run-lock.holdRunLock`) is what the HTTP run route holds. Renewals name the canonical
+    // thread/run, a transient renewal failure is retried, a lost lock aborts the agent, and the
+    // lock is released once.
+    let cleaned = 0;
+    const p = platform((url, _init, body) => {
+      if (
+        url.pathname === "/api/threads/thread_1" &&
+        url.pathname.endsWith("thread_1")
+      )
+        return json({ error: "missing" }, 404);
+      if (url.pathname === "/api/threads")
+        return json({ thread: { id: "thread_1" } }, 201);
+      if (url.pathname === "/api/threads/thread_1/lock") {
+        if (url.search === "" && body && (body as { runId?: string }).runId)
+          return json({
+            threadId: "thread_1",
+            runId: "run_1",
+            joinToken: "join",
+          });
+        if (url.search === "" && body === undefined) {
+          cleaned += 1;
+          return new Response(null, { status: 204 });
+        }
+        return new Response(null, { status: 204 });
+      }
+      if (url.pathname === "/api/threads/thread_1/messages")
+        return json({ messages: [] });
+      return json({});
+    });
+    try {
+      const { acquireThreadLock } = await import(
+        "../src/copilot-layer/run-driver"
+      );
+      const intelligence = new OrboIntelligence({
+        apiUrl: p.url,
+        wsUrl: "ws://127.0.0.1:1",
+        apiKey: "key",
+      });
+      const lost: unknown[] = [];
+      const lock = await acquireThreadLock(intelligence, {
+        threadId: "thread_1",
+        runId: "run_1",
+        userId: "user_1",
+        agentId: "bot",
+        heartbeatMs: 5,
+        retryBaseMs: 5,
+        retryMaxMs: 10,
+        onLost: (error) => lost.push(error),
+      });
+      expect(lock.threadId).toBe("thread_1");
+      expect(lock.runId).toBe("run_1");
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      // The heartbeat renewed at least once, naming the canonical pair and the lock TTL.
+      const renew = p.seen.find(
+        (entry) =>
+          entry.method === "PATCH" &&
+          entry.path === "/api/threads/thread_1/lock",
+      );
+      expect(renew).toBeDefined();
+      expect(renew?.body).toEqual({ runId: "run_1", ttlSeconds: 20 });
+      await lock.release("done");
+      expect(cleaned).toBe(1);
+      expect(lost).toHaveLength(0);
+      await lock.release("again");
+      expect(cleaned).toBe(1);
+    } finally {
+      p.stop();
+    }
+  });
+
   test("mountRuntimeHttp mounts a Hono sub-app under the base path", async () => {
     const p = platform(() =>
       json({

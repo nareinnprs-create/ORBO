@@ -9,10 +9,8 @@ import type { ThreadReader } from "./thread-routes";
  * means a test can hand it a stub with no client to construct.
  *
  * The status check is duck-typed on `error?.status === 404` rather than an `instanceof` check
- * against the client's own error class, because that class is not part of `@copilotkit/runtime/v2`'s
- * public surface: importing it would mean reaching past the package's exports into its internals,
- * which is exactly the kind of dependency a version bump breaks without warning. The shape of a 404
- * is a much smaller promise for the vendor to keep than the identity of an internal class.
+ * against the client's own error class, because the shape of a 404 is a much smaller promise for
+ * the platform to keep than the identity of a class, and a test can hand it a stub error.
  *
  * Anything that is not that specific shape is rethrown unchanged, never folded into `"unknown"`. A
  * 404 is Intelligence telling this deployment, in terms it can act on, that the thread is gone; a

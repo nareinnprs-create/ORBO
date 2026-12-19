@@ -918,13 +918,15 @@ pub const NO_KEY_NEEDED: &str = "no-key-needed";
 const BANNER: &str = "# Written by ORBO Desktop. Anything else in this file is left alone.";
 
 /// The secrets this deployment mints for itself, once.
-pub const MINTED: [&str; 7] = [
+pub const MINTED: [&str; 8] = [
     "ORBO_AGENT_TOOL_TOKEN",
     "ORBO_COMPUTER_TOKEN",
     "KEY_ENCRYPTION_KEY",
     "ORBO_MANAGED_AGENT_TOKEN",
     "SUPERVISOR_TOKEN",
     "WORKER_SHARED_SECRET",
+    // The research browser worker refuses to boot without it, and the Compose file requires it.
+    "BROWSER_SECRET",
     // Same status as the rest: generated, never the `orbo` credential the compose file and the dev
     // scripts publish. See `POSTGRES_PASSWORD` in `usable` and `secret_alphanumeric`.
     "POSTGRES_PASSWORD",

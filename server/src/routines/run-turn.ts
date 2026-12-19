@@ -1,52 +1,50 @@
 /**
  * One headless turn, run into the Intelligence thread the person will open.
  *
- * WRITTEN AGAINST `@copilotkit/runtime` 1.69.0, MIRRORING
- * `node_modules/@copilotkit/runtime/dist/v2/runtime/core/channel-manager.mjs:189-316`
- * (`runCanonicalChannelAgent`, the package's own module-private headless-turn engine) and
- * `dist/v2/runtime/handlers/intelligence/run.mjs:114-127` for `persistedInputMessages`. That engine is
- * not exported, so this is a hand copy of it with one addition — `getOrCreateThread` first — and it
- * has to be re-read against the package whenever the runtime is upgraded.
+ * The turn engine and the thread lock are IN-REPO OWNED now. The run driver is
+ * `copilot-layer/run-driver.ts` (`IntelligenceAgentRunner`), the lock heartbeat is
+ * `copilot-layer/run-lock.ts` (`holdRunLock`), and the platform client is
+ * `copilot-layer/thread-store.ts` (`OrboIntelligence`). Nothing here imports or mirrors a
+ * third-party runtime package; the only `ɵ`-named methods left are the platform client's own lock
+ * endpoints (`ɵacquireThreadLock`/`ɵrenewThreadLock`/`ɵcleanupThreadLock`), whose request/response
+ * types are declared in `copilot-layer/thread-store.ts` and used structurally through
+ * `IntelligenceLike` below. The same lock policy is shared with the HTTP run route, so a slow renew
+ * fails the same way in both.
  *
- * WHY NOT A SECOND MOUNTED HANDLER. A loopback that mounts a second `mountCopilotRuntime` and POSTs
+ * WHY NOT A SECOND MOUNTED HANDLER. A loopback that mounts a second runtime HTTP surface and POSTs
  * to its own run route is viable on identity grounds: `identifyUser` and `identifyActor` are both
- * injectable there (`copilot.ts:915-916`), so a routine's request could assert its owner without a
- * header. It was rejected on information, not on identity. The run route answers at gateway-JOIN
- * rather than at completion (`run.mjs:229-247` returns `{threadId, runId, joinToken, realtime}` as
- * soon as the runner has joined), so a caller learns that a turn STARTED and nothing else: no
- * completion signal, no reply text, and no failure. Recovering either would need a second transport —
- * a websocket back into the gateway — which is strictly more moving parts for strictly less
- * information than driving the runner in-process.
+ * injectable there (`copilot.ts`), so a routine's request could assert its owner without a header.
+ * It was rejected on information, not on identity. The run route answers at runner-START rather than
+ * at completion (it returns `{threadId, runId, joinToken, realtime}` as soon as the run has been
+ * started), so a caller learns that a turn STARTED and nothing else: no completion signal, no reply
+ * text, and no failure. Recovering either would need a second transport — a websocket back into the
+ * gateway — which is strictly more moving parts for strictly less information than driving the
+ * runner in-process.
  *
- * WHAT WE ARE REACHING INTO. Five `ɵ`-prefixed methods: `ɵgetRunnerWsUrl` and `ɵgetRunnerAuthToken`
- * (at wiring time, in `index.ts`), and `ɵacquireThreadLock`, `ɵrenewThreadLock`,
- * `ɵcleanupThreadLock` here. They typecheck today and are how the package's own handlers do this, but
- * the `ɵ` prefix is the package saying it may change them without a major. Their request and response
- * interfaces — `AcquireThreadLockRequest`, `RenewThreadLockRequest`, `CleanupThreadLockRequest` — are
- * declared in `dist/v2/runtime/intelligence-platform/client.d.mts:339-367` and are NOT exported from
- * `@copilotkit/runtime/v2`, so the shapes in `IntelligenceLike` below are RESTATED BY HAND. Nothing
- * fails loudly when the package changes them: a renamed field would typecheck against our own
- * restatement and be silently dropped on the wire. That is what the test file is for.
+ * THE LOCK LIFECYCLE IS OURS TO KEEP CORRECT. The lock is acquired here, renewed through
+ * `holdRunLock`'s heartbeat, and released in the `finally` block — the single most important thing
+ * in this file. A bug in it is not a failed routine, it is a thread the person cannot chat in.
  *
- * THE LOCK LIFECYCLE IS NOW OURS TO KEEP CORRECT. In the browser path the runtime holds the lock and
- * releases it; here we do. A bug in it is not a failed routine, it is a thread the person cannot chat
- * in — see the `finally` block, which is the single most important thing in this file.
+ * GATEWAY AVAILABILITY IS ON THE CRON RUN'S CRITICAL PATH when the runner is the gateway driver:
+ * the turn goes through the Intelligence gateway's Phoenix channel, which can answer
+ * `CHANNEL_JOIN_ERROR` or time out joining, and events must be durably acknowledged within the
+ * driver's `eventDurabilityDeadlineMs` (60s default) or the run fails. So a routine firing during an
+ * Intelligence incident fails HERE, where a turn that only called the model and never persisted
+ * anything would have succeeded. That trade was made deliberately: a reply nobody can find in the
+ * channel is not a reply, and the transcript is the whole point of a routine.
  *
- * GATEWAY AVAILABILITY IS NOW ON THE CRON RUN'S CRITICAL PATH. Driving the runner means the turn goes
- * through the Intelligence gateway's Phoenix channel: it can answer `CHANNEL_JOIN_ERROR` or time out
- * joining (`runner/intelligence.mjs:194-229`), and events must be durably acknowledged within
- * `EVENT_DURABILITY_DEADLINE_MS = 60_000` (`intelligence.mjs:16, 505-511`) or the run fails. So a
- * routine firing during an Intelligence incident fails HERE, where a turn that only called the model
- * and never persisted anything would have succeeded. That trade was made deliberately: a reply nobody
- * can find in the channel is not a reply, and the transcript is the whole point of a routine.
+ * Live-gateway transcript persistence is NOT covered by the in-memory tests in this repository: the
+ * gateway driver's event stamping and acknowledgement are exercised against a fake Phoenix socket
+ * (`tests/run-driver.test.ts`), and the real gateway's persistence of a routine's transcript must be
+ * verified against a real Intelligence gateway before relying on it in production.
  *
  * WHY A SECOND RUNNER INSTANCE IS SAFE. The thread lock is a platform resource, not a process one —
  * `POST /api/threads/:id/lock`, Redis-backed, keyed by thread — so a lock taken by this runner is seen
- * by the runtime's runner and by every other replica. `IntelligenceAgentRunner.threads` is a local
- * fast path (`intelligence.mjs:105`, "Thread already running") and nothing else, which is why the
- * runner is built ONCE at wiring time and reused: one instance per turn would fragment that map, and
- * two concurrent turns on one thread would then race past the local check and collide at the platform
- * lock instead of failing cheaply here.
+ * by the HTTP run route and by every other replica. `IntelligenceAgentRunner.threads` is a local
+ * fast path ("Thread already running") and nothing else, which is why the runner is built ONCE at
+ * wiring time and reused: one instance per turn would fragment that map, and two concurrent turns on
+ * one thread would then race past the local check and collide at the platform lock instead of failing
+ * cheaply here.
  */
 import type {
   AbstractAgent,
@@ -62,6 +60,7 @@ import { sanitizeSeededHistory } from "../agents/history-sanitize";
 import { guardBotTurn } from "../agents/lifecycle";
 import { ORBO_WAITING_METADATA } from "../approvals/native-context";
 import type { AuditInitiator, AuditStore } from "../audit";
+import type { EvidenceBundleStore } from "../components/evidence-bundles";
 import {
   createHeadlessComponentTools,
   HEADLESS_COMPONENTS,
@@ -74,6 +73,11 @@ import {
   type HeadlessWaiting,
 } from "../computer/headless-tools";
 import { historyOrEmpty } from "../copilot";
+import {
+  DEFAULT_LOCK_TTL_SECONDS,
+  holdRunLock,
+  lockHeartbeatIntervalMs,
+} from "../copilot-layer/run-lock";
 import type { DrawnComponent, TurnRunner } from "./runner";
 
 /**
@@ -92,19 +96,18 @@ const DEFAULT_ABORT_GRACE_MS = 5_000;
 const DEFAULT_TURN_TIMEOUT_MS = 5 * 60_000;
 
 /**
- * The lock TTL and how often it is renewed.
+ * How often the lock is renewed.
  *
- * The same relationship the runtime's own handler uses: renew comfortably inside the TTL so one slow
- * request does not drop a lock we still hold. The TTL matters to a person: while it is held, their
- * browser's next message is refused with 409 "Thread lock denied" (`run.mjs:91`), so a lock leaked by
+ * The same relationship the HTTP run route uses (`holdRunLock`): renew comfortably inside the TTL so
+ * one slow request does not drop a lock we still hold. The TTL matters to a person: while it is
+ * held, their browser's next message is refused with 409 "Thread lock denied", so a lock leaked by
  * a failed routine locks them out of their own conversation for exactly this long.
  */
-const DEFAULT_LOCK_TTL_SECONDS = 20;
-const DEFAULT_HEARTBEAT_MS = 15_000;
+const DEFAULT_HEARTBEAT_MS = lockHeartbeatIntervalMs(DEFAULT_LOCK_TTL_SECONDS);
 
 /**
  * One row of Intelligence history, as `ThreadMessagesResponse` declares it
- * (`client.d.mts:280-302`). Restated because it is not exported.
+ * (`copilot-layer/thread-store.ts`). Restated structurally so tests can fake it.
  */
 type ThreadHistoryMessage = {
   id: string;
@@ -119,9 +122,9 @@ type ThreadHistoryMessage = {
  * The platform client, named by the methods this file calls and nothing else.
  *
  * Narrow and structural on purpose. It is what lets the tests drive every exit path without a
- * gateway, and it is the honest documentation of how much of `CopilotKitIntelligence` a headless turn
- * depends on. The real client satisfies it; see the seam note above about the `ɵ` shapes being
- * restatements rather than imports.
+ * gateway, and it is the honest documentation of how much of `OrboIntelligence` a headless turn
+ * depends on. The real client satisfies it; the `ɵ`-named lock methods are the platform client's own
+ * endpoints (see `copilot-layer/thread-store.ts`), and `holdRunLock` owns the heartbeat policy.
  */
 export type IntelligenceLike = {
   getOrCreateThread(params: {
@@ -183,14 +186,14 @@ export type RunnerLike = {
 /**
  * Convert one canonical Intelligence row into an AG-UI message.
  *
- * The shape at `channel-manager.mjs:337-353`, minus the managed-asset hydration that only a Slack or
- * Teams attachment needs. `content ?? ""` because the platform omits content on a tool-call-only
- * assistant row and AG-UI requires the field; `toolCalls` are re-nested into AG-UI's
+ * Mirrors the retired channel engine's conversion, minus the managed-asset hydration that only a
+ * Slack or Teams attachment needs. `content ?? ""` because the platform omits content on a
+ * tool-call-only assistant row and AG-UI requires the field; `toolCalls` are re-nested into AG-UI's
  * `{ id, type: "function", function: { name, arguments } }`; `toolCallId` is carried so a tool result
  * in history still points at the call it answers.
  *
  * Rows with `role: "activity"` are seeded as they are. `prepareRunAgentInput` filters them out of the
- * input it hands the agent (`@ag-ui/client` 0.0.57), so there is no filter to write here.
+ * input it hands the agent, so there is no filter to write here.
  *
  * Cast at the end because the platform types `role` as `string` and `content` as `unknown`, while
  * `Message` is a union discriminated on `role`. There is nothing to narrow against at this boundary:
@@ -302,7 +305,11 @@ export function createTurnRunner(options: {
    * The governed gallery, so a turn with no browser can still answer with a chart. Offered and
    * decided exactly as the browser would for this Bot; see `components/headless.ts`.
    */
-  components?: { store: ComponentStore; auditStore?: AuditStore };
+  components?: {
+    store: ComponentStore;
+    auditStore?: AuditStore;
+    evidenceBundles?: EvidenceBundleStore;
+  };
   /** How long one headless turn may take before it is stopped. */
   turnTimeoutMs?: number;
   lockTtlSeconds?: number;
@@ -374,13 +381,13 @@ export function createTurnRunner(options: {
       throw new Error("The headless turn needs a non-empty run id.");
 
     /*
-     * THE ONE ADDITION over `runCanonicalChannelAgent`.
+     * The one addition over the HTTP run route's sequence.
      *
      * A routine may be the very first thing to touch this (person, channel) thread. In the browser
      * path the thread is created by the first message anybody sends; here there is no browser, and
      * every call below — history, the lock, the run — is about a thread the platform has never heard
-     * of. `getOrCreateThread` is public API, idempotent, and already handles the 409 create-race
-     * (`client.d.mts:603-621`), so it is safe on the thousandth firing as well as the first.
+     * of. `getOrCreateThread` is idempotent and already handles the 409 create-race
+     * (`copilot-layer/thread-store.ts`), so it is safe on the thousandth firing as well as the first.
      */
     const learningContainerId = await learningContainerForThread?.({
       threadId,
@@ -397,7 +404,7 @@ export function createTurnRunner(options: {
     /*
      * History, seeded by us because nobody else will.
      *
-     * The browser path takes history from the request body (`handle-run.mjs:44`) and the Channels path
+     * The browser path takes history from the request body and the Channels path
      * loads its own; a headless turn has neither, so a routine that did not do this would ask its Bot
      * the same question every night with no memory of the last answer. `historyOrEmpty` is the
      * 404-on-a-fresh-thread case: `getOrCreateThread` above makes that rare, not impossible, since a
@@ -439,10 +446,9 @@ export function createTurnRunner(options: {
     /*
      * WHAT THIS RUN IS ALLOWED TO PERSIST, and it is mandatory.
      *
-     * `run.mjs:117-127`: the set subtraction on ids, not on positions. The runner defaults it to the
-     * WHOLE input (`intelligence.mjs:283`), so omitting it re-persists every message in the thread on
-     * every firing — a transcript that doubles in size every night until the person's channel is
-     * unreadable.
+     * The in-repo run driver defaults `persistedInputMessages` to the WHOLE input, so omitting it
+     * re-persists every message in the thread on every firing — a transcript that doubles in size
+     * every night until the person's channel is unreadable. The subtraction is on ids, not positions.
      */
     const historicIds = new Set(history.messages.map((message) => message.id));
     const persistedInputMessages = messages.filter(
@@ -452,15 +458,15 @@ export function createTurnRunner(options: {
     /*
      * The Bot, resolved as its owner, and pointed at this thread.
      *
-     * `threadId` and the messages are assigned ON THE AGENT because that is where the runner reads
-     * them from: it calls `agent.runAgent(input, …)` (`intelligence.mjs:309`) and `runAgent` rebuilds
-     * its own `RunAgentInput` from `this.threadId`, `this.messages` and `this.state` through
+     * `threadId` and the messages are assigned ON THE AGENT because that is where the run driver
+     * reads them from: it calls `agent.runAgent(input, …)` and `runAgent` rebuilds its own
+     * `RunAgentInput` from `this.threadId`, `this.messages` and `this.state` through
      * `prepareRunAgentInput`, taking only `runId`, `tools`, `context` and `forwardedProps` from what
      * is passed. So an input object alone would run the right id against an empty conversation.
      *
-     * `agent.run` is never called from here. The runner owns the run: it is what stamps canonical
-     * ownership on every event and pushes them to the gateway, which is the whole reason this file
-     * exists rather than a bare `runAgent`.
+     * `agent.run` is never called from here. The run driver (`copilot-layer/run-driver.ts`) owns
+     * the run: it is what stamps canonical ownership on every event and pushes them to the gateway,
+     * which is the whole reason this file exists rather than a bare `runAgent`.
      */
     const agent = await buildAgentFor({
       ownerUserId,
@@ -485,8 +491,12 @@ export function createTurnRunner(options: {
             botId: agentId,
             ownerUserId,
             initiator,
+            threadId,
             ...(components.auditStore
               ? { auditStore: components.auditStore }
+              : {}),
+            ...(components.evidenceBundles
+              ? { evidenceBundles: components.evidenceBundles }
               : {}),
           })
         : []),
@@ -519,9 +529,9 @@ export function createTurnRunner(options: {
     };
 
     /*
-     * The reply is recovered by diffing the agent, because the runner throws away what `runAgent`
-     * returns (`intelligence.mjs:309` awaits it and discards the `RunAgentResult`), so `newMessages`
-     * is unreachable from out here. This is the before-picture.
+     * The reply is recovered by diffing the agent, because the run driver throws away what
+     * `runAgent` returns (it awaits it and discards the `RunAgentResult`), so `newMessages` is
+     * unreachable from out here. This is the before-picture.
      */
     const before = new Set(agent.messages.map((message) => message.id));
     const chunks: string[] = [];
@@ -556,7 +566,6 @@ export function createTurnRunner(options: {
       ...(learningContainerId ? { learningContainerId } : {}),
     });
 
-    let heartbeat: ReturnType<typeof setInterval> | undefined;
     let deadline: ReturnType<typeof setTimeout> | undefined;
     let backstop: ReturnType<typeof setTimeout> | undefined;
     let heartbeatError: unknown;
@@ -564,21 +573,14 @@ export function createTurnRunner(options: {
     /** Whether the deadline stopped this turn. See the throw below the `finally`. */
     let stopped = false;
     /**
-     * `stopCanonicalRun`'s shape (`channel-manager.mjs:222-229`): one promise for the whole turn,
-     * not one per caller. Both the heartbeat-reject path and the deadline path call `stopTurn`, and
-     * without the `??=` each would issue its own `runner.stop`, which is two stops racing each other
-     * for one run id. The seam note above about the acquire echo applies here too: if this file ever
-     * adopts the acquired `threadId`/`runId` instead of minting its own, it must guard the echo the
-     * way `run.mjs:94` does — `lock.threadId || threadId` — before trusting it, not use it bare.
+     * One promise for the whole turn, not one per caller. Both the heartbeat-reject path and the
+     * deadline path call `stopTurn`, and without the `??=` each would issue its own `runner.stop`,
+     * which is two stops racing each other for one run id. The acquire echo is not adopted here:
+     * `threadId` and `runId` are already the canonical pair minted above, so a renew and a cleanup
+     * always name the same lock.
      */
     let stopPromise: Promise<boolean | undefined> | undefined;
     let cancelTurn: (() => void) | undefined;
-
-    const clearHeartbeat = () => {
-      if (heartbeat === undefined) return;
-      clearInterval(heartbeat);
-      heartbeat = undefined;
-    };
 
     /** Stop this exact run, both ends: the agent's own abort and the runner's stop flag. */
     const stopTurn = () => {
@@ -593,23 +595,32 @@ export function createTurnRunner(options: {
       stopPromise ??= runner.stop({ threadId, runId }).catch(() => undefined);
     };
 
-    heartbeat = setInterval(() => {
-      void intelligence
-        .ɵrenewThreadLock({ threadId, runId, ttlSeconds: lockTtlSeconds })
-        .catch((error: unknown) => {
-          if (heartbeat === undefined) return;
-          /*
-           * A lock we no longer hold means somebody else is in this thread — the person, most
-           * likely, having just typed something. Continuing would write this turn's events into
-           * their run, so the turn is stopped and the failure is raised rather than recovered.
-           */
-          clearHeartbeat();
-          heartbeatError = error;
-          stopTurn();
-        });
-    }, heartbeatMs);
-    // So a heartbeat that is still pending cannot hold a one-shot process open.
-    heartbeat.unref?.();
+    /*
+     * The lock heartbeat is the shared in-repo policy (`copilot-layer/run-lock.ts`), the same one
+     * the HTTP run route holds its lock with. A lock we no longer hold means somebody else is in
+     * this thread — the person, most likely, having just typed something. Continuing would write
+     * this turn's events into their run, so the turn is stopped and the failure is raised rather
+     * than recovered. The heartbeat retries transient renew failures inside the lock's deadline
+     * (see `holdRunLock`) and only calls `onLost` when the lock is definitively gone or expired.
+     */
+    const lock = holdRunLock({
+      threadId,
+      runId,
+      ttlSeconds: lockTtlSeconds,
+      heartbeatMs,
+      renew: ({ threadId: lockThreadId, runId: lockRunId, ttlSeconds }) =>
+        intelligence.ɵrenewThreadLock({
+          threadId: lockThreadId,
+          runId: lockRunId,
+          ttlSeconds,
+        }),
+      release: (identity) => intelligence.ɵcleanupThreadLock(identity),
+      onLost: (error) => {
+        if (heartbeatError !== undefined) return;
+        heartbeatError = error;
+        stopTurn();
+      },
+    });
 
     try {
       const cancelled = new Promise<never>((_resolve, reject) => {
@@ -626,11 +637,10 @@ export function createTurnRunner(options: {
           .run({ threadId, agent, input, persistedInputMessages })
           .subscribe({
             /*
-             * RUN_ERROR THROUGH `next` IS TERMINAL. The Intelligence runner reports a failed run by
-             * emitting RUN_ERROR and then COMPLETING the observable (`intelligence.mjs:317-340`) —
-             * `error` is only for a socket or durability failure. A RUN_ERROR not caught here would
-             * therefore arrive as a successful completion, and the turn would look like a Bot that
-             * answered with nothing.
+             * RUN_ERROR THROUGH `next` IS TERMINAL. The run driver reports a failed run by
+             * emitting RUN_ERROR and then COMPLETING the observable — `error` is only for a socket
+             * or durability failure. A RUN_ERROR not caught here would therefore arrive as a
+             * successful completion, and the turn would look like a Bot that answered with nothing.
              */
             next: (event) => {
               // Meter what the run's own events report: usage metadata rides the final events.
@@ -726,26 +736,23 @@ export function createTurnRunner(options: {
        * deadline, a failed heartbeat.
        *
        * While this lock is held, the person's next browser message is refused with 409 "Thread lock
-       * denied" (`run.mjs:85-92`) for the whole TTL. A routine that fails quietly and leaks its lock
-       * does not just fail: it locks somebody out of their own conversation, at three in the morning,
-       * for a reason no screen explains. `.catch` because a cleanup that cannot be reached must not
-       * replace the real failure with a second one — the TTL is the backstop for that case.
+       * denied" for the whole TTL. A routine that fails quietly and leaks its lock does not just
+       * fail: it locks somebody out of their own conversation, at three in the morning, for a reason
+       * no screen explains. `lock.release` never throws (the TTL is the backstop if the platform
+       * cannot be reached) so a cleanup failure cannot replace the real outcome.
        */
-      clearHeartbeat();
       if (cancelTurn) signal?.removeEventListener("abort", cancelTurn);
       if (signal?.aborted) await stopPromise;
       if (deadline !== undefined) clearTimeout(deadline);
       if (backstop !== undefined) clearTimeout(backstop);
       spoken.unsubscribe();
-      await intelligence
-        .ɵcleanupThreadLock({ threadId, runId })
-        .catch(() => undefined);
+      await lock.release("routine-turn");
     }
 
     // Raised after the lock is released, and ahead of any reply: a turn that lost its lock partway
     // through is not a turn that answered, however much text it produced first. `stopPromise` is
-    // awaited first — the reference's own order (`channel-manager.mjs:311-313`) — so a stop this
-    // path itself requested has actually settled before we report on it, not just been requested.
+    // awaited first — the same order the in-repo channel engine uses — so a stop this path itself
+    // requested has actually settled before we report on it, not just been requested.
     if (heartbeatError !== undefined) {
       await stopPromise;
       throw heartbeatError;

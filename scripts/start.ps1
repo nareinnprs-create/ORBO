@@ -535,6 +535,7 @@ $script:EnvLines = [System.IO.File]::ReadAllText($EnvPath) -split "`r?`n"
 $appPort = Get-OrboPortSetting -Name 'APP_PORT' -Fallback 3010
 $serverPort = Get-OrboPortSetting -Name 'SERVER_PORT' -Fallback 3001
 $computerPort = Get-OrboPortSetting -Name 'ORBO_COMPUTER_PORT' -Fallback 4100
+$browserPort = Get-OrboPortSetting -Name 'ORBO_BROWSER_PORT' -Fallback 4311
 $botPort = Get-OrboPortSetting -Name 'BOT_PORT' -Fallback 4200
 $langgraphPort = Get-OrboPortSetting -Name 'LANGGRAPH_PORT' -Fallback 4201
 $supervisorPort = Get-OrboPortSetting -Name 'SUPERVISOR_PORT' -Fallback 4500
@@ -551,6 +552,7 @@ $workerSharedSecret = Get-OrboSetting -Name 'WORKER_SHARED_SECRET' -Fallback 'or
 $agUiUrl = Get-OrboSetting -Name 'ORBO_MANAGED_AGENT_AG_UI_URL' -Fallback "http://localhost:$langgraphPort/ag-ui"
 $managedAgentToken = Set-OrboGeneratedSecret -Name 'ORBO_MANAGED_AGENT_TOKEN'
 $agentToolToken = Set-OrboGeneratedSecret -Name 'ORBO_AGENT_TOOL_TOKEN'
+$browserSecret = Set-OrboGeneratedSecret -Name 'BROWSER_SECRET'
 
 # The same values start.sh exports, so compose and every child process see what this run resolved.
 # PORT is deliberately not among them: start.sh passes it to the server process alone, and a
@@ -560,10 +562,12 @@ $env:SERVER_PORT = [string]$serverPort
 $env:ORBO_MANAGED_AGENT_AG_UI_URL = $agUiUrl
 $env:ORBO_MANAGED_AGENT_TOKEN = $managedAgentToken
 $env:ORBO_AGENT_TOOL_TOKEN = $agentToolToken
+$env:BROWSER_SECRET = $browserSecret
 $env:SUPERVISOR_TOKEN = $supervisorToken
 $env:ORBO_COMPUTER_TOKEN = $computerToken
 $env:WORKER_SHARED_SECRET = $workerSharedSecret
 $env:ORBO_COMPUTER_PORT = [string]$computerPort
+$env:ORBO_BROWSER_PORT = [string]$browserPort
 $env:BOT_PORT = [string]$botPort
 $env:LANGGRAPH_PORT = [string]$langgraphPort
 $env:SUPERVISOR_PORT = [string]$supervisorPort
@@ -588,6 +592,7 @@ if ($oneComputerEach -ceq 'true') { $services += 'supervisor' }
 # Bot ends up holding a secret this deployment no longer accepts, and how every tool call it makes
 # is refused at the door and returned to its own model as "no results".
 $services += 'orbo-computer'
+$services += 'orbo-browser'
 # The managed coworker uses LangGraph. The separate legacy sample only accepts OpenAI keys, so
 # requiring it would stop an Anthropic-only deployment from reaching its managed Bot.
 if ($botProvider -ceq 'anthropic') {
@@ -624,6 +629,7 @@ if ($DryRun) {
     exit 1
   }
   Wait-OrboUrl -Url "http://localhost:$computerPort/health" -Name 'orbo-computer'
+  Wait-OrboUrl -Url "http://localhost:$browserPort/health" -Name 'orbo-browser'
   # orbo-bot is not waited for on an Anthropic deployment: it was never started.
   if ($botProvider -cne 'anthropic') {
     Wait-OrboUrl -Url "http://localhost:$botPort/health" -Name 'orbo-bot'

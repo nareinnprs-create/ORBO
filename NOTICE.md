@@ -51,9 +51,11 @@ cannot be renamed without rewriting the runtime; they are documented here as req
 
 - **CopilotKit Intelligence** — durable threads and memory persistence. Closed managed service.
   https://www.copilotkit.ai · https://intelligence.copilotkit.ai
-- **CopilotKit SDKs** — `@copilotkit/runtime`, `@copilotkit/react-core`, `@copilotkit/react-native`,
-  `@copilotkit/a2ui-renderer`, `@copilotkit/aimock` (direct), plus `@copilotkit/channels-{core,slack,teams,intelligence,ui}`
-  (transitive via `@copilotkit/runtime`; no first-party manifest declares them).
+- **CopilotKit SDKs** — `@copilotkit/runtime` (server runtime only; the app's client runtime is
+  in-repo since Wave 3 and the former `@copilotkit/react-core` and `@copilotkit/a2ui-renderer`
+  dependencies were removed), `@copilotkit/aimock` (direct, dev/test), plus
+  `@copilotkit/channels-{core,slack,teams,intelligence,ui}` (transitive via `@copilotkit/runtime`;
+  no first-party manifest declares them).
 - **AG-UI protocol** — `@ag-ui/core`, `@ag-ui/client` (https://github.com/ag-ui-protocol/ag-ui).
 - **Parallel Search MCP** — public-web research (https://search.parallel.ai/mcp).
 - **Composio** — brokered app integrations (https://composio.dev).
@@ -186,7 +188,8 @@ their installed packages per §3.
 
 - **React / React DOM** 19 (MIT).
 - **AG-UI** — `@ag-ui/core` (MIT).
-- **CopilotKit** — `@copilotkit/react-core`, `@copilotkit/a2ui-renderer` (MIT).
+- **Client runtime** — in-repo (`app/src/lib/client-runtime`, proprietary; replaces the former
+  `@copilotkit/react-core` and `@copilotkit/a2ui-renderer` dependencies, removed in Wave 3).
 - **TanStack** — Router, Query, Form, Hotkeys (MIT).
 - **Auth** — `better-auth`, `@better-auth/sso` (MIT).
 - **UI** — `@base-ui/react`, `@shadcn/react`, `shadcn`,
@@ -227,6 +230,13 @@ their installed packages per §3.
 
 - **Playwright** — `playwright-core` (Apache-2.0; §3).
 
+### 5.4a Browser worker (`apps/browser/`)
+
+- **@orbo/browser** — root workspace package, proprietary (`SEE LICENSE IN LICENSE`), no third-party
+  dependencies of its own. The read-only public-page worker (`src/`) runs on the Bun runtime (§3)
+  and imports only repository code and Node built-ins; its `Dockerfile` is built from the pinned
+  `oven/bun` image (§3).
+
 ### 5.5 Desktop (`desktop/src-tauri/`, Rust)
 
 - **Tauri** — `tauri`, `tauri-build`, `tauri-plugin-shell`,
@@ -259,6 +269,8 @@ their installed packages per §3.
   `@tauri-apps/cli`.
 - Out of this audit's scope (not in the bun workspace install): `supervisor/`,
   `desktop/` npm (`@tauri-apps/api`), and `agent-*` / `examples/` manifests.
+- `apps/browser/` joined the bun workspace in the A–E wave (§5.4a); it declares no
+  third-party dependencies.
 
 ---
 

@@ -55,8 +55,9 @@ COPY tsconfig.base.json bunfig.toml ./
 COPY app/package.json app/package.json
 COPY server/package.json server/package.json
 COPY worker/package.json worker/package.json
+COPY apps/browser/package.json apps/browser/package.json
 # Only the workspaces this image builds: app, server and worker, the three directories `workspaces`
-# in the root package.json names. Two manifests used to be copied here besides these — the Expo
+# in the root package.json names. Two manifests used to be copied here besides these - the Expo
 # client (apps/app) and packages/ui — but both stopped being workspaces in v0.1.5, so the
 # `--filter '@orbo/ui'` that justified copying them matched nothing: bun scopes installs to the
 # workspaces the root manifest declares, and those two are not in it. The copies were dead weight in
@@ -90,8 +91,9 @@ RUN mkdir -p /prod-computer && cp agent-orbo-computer/package.json agent-orbo-co
 # the build install above — it and packages/ui are not workspaces at all since v0.1.5, which is why
 # their manifests are no longer even copied into /prod.
 RUN mkdir -p /prod && cp package.json bun.lock /prod/ \
-  && cd /prod && mkdir -p app server worker \
+  && cd /prod && mkdir -p app apps/browser server worker \
   && cp /src/app/package.json app/package.json \
+  && cp /src/apps/browser/package.json apps/browser/package.json \
   && cp /src/server/package.json server/package.json \
   && cp /src/worker/package.json worker/package.json \
   && bun install --frozen-lockfile --production --filter server \

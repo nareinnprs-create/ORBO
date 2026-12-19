@@ -55,6 +55,40 @@ export function componentListQueryOptions() {
  * placeholder is not a Bot (`isPlaceholderBot` — it would 404 forever), and the cadence backs off
  * when a read is failing with nothing ever received (`botPollInterval`).
  */
+/** An evidence bundle a Bot produced (`showEvidenceBundle`), kept for the Bot's list. */
+export type EvidenceBundleRecord = {
+  id: string;
+  botId: string;
+  threadId: string | null;
+  title: string;
+  caption: string | null;
+  summary: string;
+  files: { name: string; size?: string; note?: string }[];
+  createdAt: string;
+};
+
+export const evidenceBundleKeys = {
+  all: ["evidence-bundles"] as const,
+  list: (agentId: string) => ["evidence-bundles", agentId] as const,
+};
+
+/** The newest evidence bundles of one Bot, owner-scoped by the server. */
+export function evidenceBundlesQueryOptions(agentId: string | undefined) {
+  return queryOptions({
+    queryKey: evidenceBundleKeys.list(agentId ?? ""),
+    enabled: Boolean(agentId) && !isPlaceholderBot(agentId ?? ""),
+    queryFn: async (): Promise<EvidenceBundleRecord[]> => {
+      return (
+        (await client(
+          `/api/evidence-bundles?botId=${encodeURIComponent(agentId ?? "")}`,
+          "bundles",
+          { fallback: "This Bot's evidence bundles could not be loaded." },
+        )) ?? []
+      );
+    },
+  });
+}
+
 export function agentComponentsQueryOptions(agentId: string | undefined) {
   return queryOptions({
     queryKey: componentKeys.forAgent(agentId ?? ""),

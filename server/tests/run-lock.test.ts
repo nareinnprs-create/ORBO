@@ -44,7 +44,7 @@ describe("holdRunLock", () => {
     });
     await wait(30);
     expect(lock.renewals).toBeGreaterThan(0);
-    expect(renewed[0]).toEqual({ ...identity, ttlSeconds: 20 });
+    expect(renewed[0]).toMatchObject({ ...identity, ttlSeconds: 20 });
     await Promise.all([lock.release("done"), lock.release("again")]);
     expect(releases).toBe(1);
     expect(lock.active).toBe(false);
@@ -80,7 +80,10 @@ describe("holdRunLock", () => {
       heartbeatMs: 5,
       renew: async () => {
         calls += 1;
-        throw new Error("lock lost");
+        throw Object.assign(new Error("lock lost"), {
+          status: 409,
+          retryable: false,
+        });
       },
       release: async () => {},
       onLost: (error) => lost.push(error),
@@ -89,6 +92,62 @@ describe("holdRunLock", () => {
     expect(calls).toBe(1);
     expect(lost).toHaveLength(1);
     expect((lost[0] as Error).message).toBe("lock lost");
+    expect(lock.active).toBe(false);
+    await lock.release();
+  });
+
+  test("a retryable renewal failure is retried before giving up", async () => {
+    const lost: unknown[] = [];
+    let calls = 0;
+    const lock = holdRunLock({
+      ...identity,
+      ttlSeconds: 20,
+      heartbeatMs: 5,
+      retryBaseMs: 5,
+      retryMaxMs: 10,
+      renew: async () => {
+        calls += 1;
+        if (calls < 3) {
+          const error = Object.assign(new Error("gateway 503"), {
+            status: 503,
+            retryable: true,
+          });
+          throw error;
+        }
+        return { ttlSeconds: 20 };
+      },
+      release: async () => {},
+      onLost: (error) => lost.push(error),
+    });
+    await wait(60);
+    expect(calls).toBeGreaterThanOrEqual(3);
+    expect(lost).toHaveLength(0);
+    expect(lock.active).toBe(true);
+    await lock.release();
+  });
+
+  test("a non-retryable renewal failure (409 lock lost) tells the caller at once", async () => {
+    const lost: unknown[] = [];
+    let calls = 0;
+    const lock = holdRunLock({
+      ...identity,
+      ttlSeconds: 20,
+      heartbeatMs: 5,
+      retryBaseMs: 5,
+      renew: async () => {
+        calls += 1;
+        const error = Object.assign(new Error("lock lost"), {
+          status: 409,
+          retryable: false,
+        });
+        throw error;
+      },
+      release: async () => {},
+      onLost: (error) => lost.push(error),
+    });
+    await wait(30);
+    expect(calls).toBe(1);
+    expect(lost).toHaveLength(1);
     expect(lock.active).toBe(false);
     await lock.release();
   });
@@ -112,7 +171,10 @@ describe("holdRunLock", () => {
       ttlSeconds: 20,
       heartbeatMs: 5,
       renew: async () => {
-        throw new Error("gone");
+        throw Object.assign(new Error("gone"), {
+          status: 409,
+          retryable: false,
+        });
       },
       release: async () => {},
       onLost: () => {

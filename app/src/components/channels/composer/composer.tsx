@@ -60,9 +60,9 @@ import { type AgentOption, buildTriggers } from "./triggers";
 import { useDictation } from "./use-dictation";
 
 /**
- * The SDK's upload failure, derived rather than imported for the reason `attachments.ts` records
- * against the same derivation: `@copilotkit/shared` declares `AttachmentUploadError` and is not a
- * dependency of `app/`, so the only public spelling of this shape is the config it is passed to.
+ * The runtime's upload failure, derived rather than imported for the reason `attachments.ts`
+ * records against the same derivation: the client runtime exports no error type, so the only
+ * public spelling of this shape is the config it is passed to.
  */
 type UploadFailure = Parameters<
   NonNullable<AttachmentsConfig["onUploadFailed"]>

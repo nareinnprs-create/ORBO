@@ -72,6 +72,8 @@ describe("server authorization", () => {
         role: "user",
         // No store was passed, so this deployment tracks no onboarding and the app gates nobody.
         onboarding: null,
+        // No governance store was passed either, so the deployment publishes no policy.
+        policy: null,
       },
     });
   });

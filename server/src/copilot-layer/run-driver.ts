@@ -18,6 +18,13 @@
  * topic, `events`/`event` pushes, the `stop` control event) is the platform's, restated here in
  * the few lines that matter so the rest of the server does not import the third-party runner.
  *
+ * LIVE-GATEWAY TRANSCRIPT PERSISTENCE IS NOT VERIFIED HERE. The gateway path is exercised only
+ * against a fake Phoenix socket (`tests/run-driver.test.ts`), which pins the event stamping, the
+ * `events`/`event` pushes and the durability handshake. Whether a real Intelligence gateway accepts
+ * that exact wire shape and persists the transcript for a routine or HTTP run must be verified
+ * against a real Intelligence gateway before relying on it in production; the in-memory mode the
+ * current wiring uses does not persist through the gateway at all.
+ *
  * `IntelligenceAgentRunner` is the name the wiring already uses; it is kept so the call sites and
  * the comments around them do not have to change.
  */
@@ -25,6 +32,7 @@ import { randomUUID } from "node:crypto";
 import type { BaseEvent, Message, RunAgentInput } from "@ag-ui/client";
 import { EventType } from "@ag-ui/client";
 import { Observable, type Subscription } from "rxjs";
+import { DEFAULT_LOCK_TTL_SECONDS, holdRunLock } from "./run-lock";
 
 export type RunDriverRequest = {
   threadId: string;
@@ -1089,15 +1097,15 @@ export class IntelligenceAgentRunner {
 }
 
 // ---------------------------------------------------------------------------------------------
-// The Phoenix socket, built from the `phoenix` package the runtime brought in.
+// The Phoenix socket, built from the `phoenix` package this workspace declares directly.
 // ---------------------------------------------------------------------------------------------
 
 /**
- * Load the Phoenix socket class from the retired runtime's dependency closure.
+ * Load the Phoenix socket class.
  *
- * `phoenix` is a dependency of `@copilotkit/runtime`, not of this workspace, and it ships CommonJS
- * with no bundled types; the class is therefore read dynamically and typed structurally. When the
- * runtime is uninstalled, add `phoenix` to server/package.json and import it directly.
+ * `phoenix` is a direct server dependency now (it used to be reached only through the retired
+ * runtime's dependency closure). It ships with its own ESM entry (`priv/static/phoenix.mjs`) and no
+ * bundled types; the class is therefore read dynamically and typed structurally.
  */
 async function loadPhoenixSocket(): Promise<
   new (
@@ -1105,35 +1113,8 @@ async function loadPhoenixSocket(): Promise<
     options?: Record<string, unknown>,
   ) => PhoenixSocketLike
 > {
-  const { realpathSync } = await import("node:fs");
-  const { dirname } = await import("node:path");
-  const { fileURLToPath, pathToFileURL } = await import("node:url");
-  const runtimeEntry = fileURLToPath(
-    new URL(
-      "../../node_modules/@copilotkit/runtime/package.json",
-      import.meta.url,
-    ),
-  );
-  // .../@copilotkit/runtime/package.json → .../@copilotkit → .../node_modules (the store's flat
-  // node_modules).
-  const runtimeBase = pathToFileURL(
-    `${dirname(dirname(dirname(realpathSync(runtimeEntry))))}/`,
-  ).href;
-  const manifest = (await Bun.file(
-    fileURLToPath(new URL("phoenix/package.json", runtimeBase)),
-  ).json()) as {
-    main?: string;
-    module?: string;
-    exports?: Record<string, unknown>;
-  };
-  const entry =
-    (typeof manifest.exports?.["."] === "string"
-      ? manifest.exports["."]
-      : (manifest.exports?.["."] as { import?: string } | undefined)?.import) ??
-    manifest.module ??
-    manifest.main ??
-    "priv/static/phoenix.mjs";
-  const mod = (await import(new URL(`phoenix/${entry}`, runtimeBase).href)) as {
+  const specifier = "phoenix";
+  const mod = (await import(specifier)) as {
     Socket?: unknown;
     default?: unknown;
   };
@@ -1148,8 +1129,8 @@ async function loadPhoenixSocket(): Promise<
 }
 
 /**
- * Create the Phoenix socket the gateway runner speaks over. The `phoenix` package is part of the
- * retired runtime's dependency closure; see {@link loadPhoenixSocket}.
+ * Create the Phoenix socket the gateway runner speaks over. The `phoenix` package is a direct
+ * server dependency; see {@link loadPhoenixSocket}.
  */
 export async function createPhoenixSocketFactory(
   options: Pick<
@@ -1184,4 +1165,126 @@ export function createRunDriver(
   options: RunDriverOptions,
 ): IntelligenceAgentRunner {
   return new IntelligenceAgentRunner(options);
+}
+
+// ---------------------------------------------------------------------------------------------
+// The run lock, owned here beside the driver.
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * The slice of the platform client the driver's lock lifecycle needs. The in-repo client
+ * (`OrboIntelligence`) satisfies it; tests pass a fake.
+ */
+export type ThreadLockClient = {
+  ɵacquireThreadLock(params: {
+    threadId: string;
+    runId: string;
+    userId: string;
+    agentId: string;
+    learningContainerId?: string;
+    requestId?: string;
+    ttlSeconds?: number;
+  }): Promise<{
+    threadId: string;
+    runId: string;
+    joinToken: string;
+    backendThreadId?: string;
+    ttlSeconds?: number;
+  }>;
+  ɵrenewThreadLock(params: {
+    threadId: string;
+    runId: string;
+    ttlSeconds: number;
+  }): Promise<
+    { ttlSeconds?: number; status?: "renewed" | "completed" } | unknown
+  >;
+  ɵcleanupThreadLock(params: {
+    threadId: string;
+    runId: string;
+  }): Promise<void>;
+};
+
+export type RunLockLifecycle = {
+  readonly threadId: string;
+  readonly runId: string;
+  readonly joinToken: string;
+  readonly backendThreadId?: string;
+  readonly ttlSeconds: number;
+  /** Whether the heartbeat is still renewing the lock. */
+  readonly active: boolean;
+  /** Stops renewing and releases the lock exactly once. Never throws. */
+  release(reason?: string): Promise<void>;
+};
+
+/**
+ * Acquire a thread lock and keep it alive while the driver runs, releasing it exactly once.
+ *
+ * The lock heartbeat and release policy live in `run-lock.ts` (`holdRunLock`); this is the one
+ * place that wires a platform client to it, so the HTTP run route and any other driver caller use
+ * the same policy. `onLost` fires once when a renewal fails or the lock expires.
+ *
+ * The acquire result is adopted as canonical: the platform echoes `threadId` and `runId`, and a
+ * caller driving a run through the gateway must use the returned pair for the run and every renew
+ * and cleanup after it.
+ */
+export async function acquireThreadLock(
+  client: ThreadLockClient,
+  input: {
+    threadId: string;
+    runId: string;
+    userId: string;
+    agentId: string;
+    learningContainerId?: string;
+    requestId?: string;
+    ttlSeconds?: number;
+    heartbeatMs?: number;
+    onLost?: (error: unknown) => void;
+  },
+): Promise<RunLockLifecycle> {
+  const held = await client.ɵacquireThreadLock({
+    threadId: input.threadId,
+    runId: input.runId,
+    userId: input.userId,
+    agentId: input.agentId,
+    ...(input.learningContainerId !== undefined
+      ? { learningContainerId: input.learningContainerId }
+      : {}),
+    ...(input.requestId !== undefined ? { requestId: input.requestId } : {}),
+    ...(input.ttlSeconds !== undefined ? { ttlSeconds: input.ttlSeconds } : {}),
+  });
+  const ttlSeconds =
+    held.ttlSeconds ?? input.ttlSeconds ?? DEFAULT_LOCK_TTL_SECONDS;
+  const lock = holdRunLock({
+    threadId: held.threadId,
+    runId: held.runId,
+    ttlSeconds,
+    ...(input.heartbeatMs !== undefined
+      ? { heartbeatMs: input.heartbeatMs }
+      : {}),
+    renew: (identity) =>
+      client.ɵrenewThreadLock({
+        threadId: identity.threadId,
+        runId: identity.runId,
+        ttlSeconds: identity.ttlSeconds,
+      }),
+    release: (identity) =>
+      client.ɵcleanupThreadLock({
+        threadId: identity.threadId,
+        runId: identity.runId,
+      }),
+    ...(input.onLost ? { onLost: input.onLost } : {}),
+  });
+  return {
+    threadId: held.threadId,
+    runId: held.runId,
+    joinToken: held.joinToken,
+    ...(held.backendThreadId !== undefined
+      ? { backendThreadId: held.backendThreadId }
+      : {}),
+    ttlSeconds,
+    get active() {
+      return lock.active;
+    },
+    release: (reason?: string) => lock.release(reason),
+  };
 }

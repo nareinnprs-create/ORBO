@@ -12,13 +12,14 @@ import {
 /**
  * A headless turn, asserted without a gateway, without a database and without a model.
  *
- * This file exists because `run-turn.ts` RESTATES BY HAND five `ɵ`-prefixed request shapes that
- * `@copilotkit/runtime` does not export. Nothing else in the repository can catch a lock that is
- * acquired and never released, a renew that keeps a different lock alive than the one the cleanup
- * releases, or a `persistedInputMessages` that quietly re-persists a whole transcript — and every one
- * of those is felt by a person rather than by a test: a leaked lock refuses their next browser message
- * with 409 for the whole TTL, so a routine that fails at three in the morning locks them out of their
- * own conversation.
+ * This file exists because `run-turn.ts` drives the platform client's `ɵ`-prefixed lock endpoints
+ * structurally, through `IntelligenceLike`, and the lock heartbeat is the shared in-repo
+ * `holdRunLock` policy. Nothing else in the repository can catch a lock that is acquired and never
+ * released, a renew that keeps a different lock alive than the one the cleanup releases, or a
+ * `persistedInputMessages` that quietly re-persists a whole transcript — and every one of those is
+ * felt by a person rather than by a test: a leaked lock refuses their next browser message with 409
+ * for the whole TTL, so a routine that fails at three in the morning locks them out of their own
+ * conversation.
  *
  * So the properties here are the lifecycle ones: cleanup exactly once on every exit path, one run id
  * everywhere, the subtraction, and the order the three platform calls happen in.
@@ -123,6 +124,11 @@ function harness(options: {
    * code under test catches it.
    */
   renew?: () => unknown;
+  /**
+   * A lost lock as the platform reports it: a 409 the platform marks `retryable: false`. The
+   * heartbeat retries transient failures, so a "lock lost" test must throw this shape.
+   */
+  lockLost?: () => Error;
   turnTimeoutMs?: number;
   abortGraceMs?: number;
   heartbeatMs?: number;
@@ -183,8 +189,14 @@ function harness(options: {
       threadId: string;
       runId: string;
       ttlSeconds: number;
+      signal?: AbortSignal;
     }) => {
-      calls.renewed.push(params);
+      calls.renewed.push({
+        threadId: params.threadId,
+        runId: params.runId,
+        ttlSeconds: params.ttlSeconds,
+      });
+      if (options.lockLost) throw options.lockLost();
       if (options.renew) return options.renew();
       return { ttlSeconds: params.ttlSeconds };
     },
@@ -689,8 +701,11 @@ describe("the lock is released on every exit path", () => {
         agent.onAbort = () => observer.complete();
       },
       heartbeatMs: 2,
-      renew: () => {
-        throw new Error("somebody else holds this lock");
+      lockLost: () => {
+        throw Object.assign(new Error("somebody else holds this lock"), {
+          status: 409,
+          retryable: false,
+        });
       },
     });
 
@@ -800,8 +815,11 @@ describe("one run id, everywhere", () => {
       heartbeatMs: 2,
       turnTimeoutMs: 20,
       abortGraceMs: 50,
-      renew: () => {
-        throw new Error("somebody else holds this lock");
+      lockLost: () => {
+        throw Object.assign(new Error("somebody else holds this lock"), {
+          status: 409,
+          retryable: false,
+        });
       },
     });
 
@@ -818,8 +836,11 @@ describe("a failed heartbeat stops the turn", () => {
         driven.onAbort = () => observer.complete();
       },
       heartbeatMs: 2,
-      renew: () => {
-        throw new Error("lock lost");
+      lockLost: () => {
+        throw Object.assign(new Error("lock lost"), {
+          status: 409,
+          retryable: false,
+        });
       },
     });
 
@@ -839,8 +860,11 @@ describe("a failed heartbeat stops the turn", () => {
         };
       },
       heartbeatMs: 2,
-      renew: () => {
-        throw new Error("lock lost");
+      lockLost: () => {
+        throw Object.assign(new Error("lock lost"), {
+          status: 409,
+          retryable: false,
+        });
       },
     });
 

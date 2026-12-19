@@ -19,8 +19,9 @@ COPY bunfig.toml bunfig.toml
 COPY app/package.json app/package.json
 COPY server/package.json server/package.json
 COPY worker/package.json worker/package.json
+COPY apps/browser/package.json apps/browser/package.json
 # Only the workspaces this image builds: app, server and worker, the three directories `workspaces`
-# in the root package.json names. Two manifests used to be copied here besides these — the Expo
+# in the root package.json names. Two manifests used to be copied here besides these - the Expo
 # client (apps/app) and packages/ui — but both stopped being workspaces in v0.1.5, so the
 # `--filter '@orbo/ui'` that justified copying them matched nothing and the copies were dead
 # weight. `--frozen-lockfile` still pins what IS installed to the committed lockfile. Same scope as

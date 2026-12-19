@@ -13,9 +13,8 @@ import { historyOrEmpty, isMissingThread } from "../src/copilot";
 /**
  * A `PlatformRequestError` as the platform client constructs one.
  *
- * Built by hand because the class is not re-exported from `@copilotkit/runtime/v2` and the package's
- * `exports` map reaches nothing that holds it — which is also why the code under test matches on the
- * shape. The constructor sets the message, then `status`, then `name`, so this is the same object.
+ * Built by hand because the code under test matches on the shape (name and status), not on a class
+ * identity. The constructor sets the message, then `status`, then `name`, so this is the same object.
  */
 function platformError(status: number): Error {
   const error = new Error(`Intelligence platform error ${status}`);

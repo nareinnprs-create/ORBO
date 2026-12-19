@@ -86,7 +86,8 @@ beforeAll(async () => {
    * its port rather than this one's.
    */
   await import("../src/index?reset-run");
-});
+  // A cold Playwright import on Windows can exceed the default 5s hook budget.
+}, 60_000);
 
 afterAll(async () => {
   if (!asked) return;
@@ -96,7 +97,7 @@ afterAll(async () => {
     else process.env[name] = original;
   }
   await rm(root, { recursive: true, force: true });
-});
+}, 30_000);
 
 describe.skipIf(!asked)("the run this computer reports", () => {
   test("is there before anything has started a browser", async () => {

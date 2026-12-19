@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import {
-  CopilotKitIntelligence,
-  LearnedSkillsError,
-} from "@copilotkit/runtime/v2";
 import type { LearningSettings } from "../../shared/learning";
+import {
+  LearnedSkillsError,
+  OrboIntelligence,
+} from "../src/copilot-layer/thread-store";
 import {
   clearLearningRevisionFallback,
   createLearningRuntime,
@@ -31,7 +31,10 @@ function fixture() {
       return bindings.get(key) ?? null;
     },
   };
-  const client = new CopilotKitIntelligence({ apiKey: "synthetic-never-sent" });
+  const client = new OrboIntelligence({
+    apiUrl: "http://127.0.0.1:1",
+    apiKey: "synthetic-never-sent",
+  });
   let exists = false;
   client.getThread = async ({ threadId }) => {
     if (exists) return { id: threadId, name: null };

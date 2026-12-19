@@ -22,6 +22,7 @@ import { Route as AuthedAppFinanceRouteImport } from './routes/_authed/_app/fina
 import { Route as AuthedAppManagerRouteImport } from './routes/_authed/_app/manager'
 import { Route as AuthedAppMemoryRouteImport } from './routes/_authed/_app/memory'
 import { Route as AuthedAppReachabilityRouteImport } from './routes/_authed/_app/reachability'
+import { Route as AuthedAppResearchRouteImport } from './routes/_authed/_app/research'
 import { Route as AuthedAppResponsibilitiesRouteImport } from './routes/_authed/_app/responsibilities'
 import { Route as AuthedAppRoutinesRouteImport } from './routes/_authed/_app/routines'
 import { Route as AuthedAppSkillsRouteImport } from './routes/_authed/_app/skills'
@@ -136,6 +137,11 @@ const AuthedAppMemoryRoute = AuthedAppMemoryRouteImport.update({
 const AuthedAppReachabilityRoute = AuthedAppReachabilityRouteImport.update({
   id: '/reachability',
   path: '/reachability',
+  getParentRoute: () => AuthedAppRoute,
+} as any)
+const AuthedAppResearchRoute = AuthedAppResearchRouteImport.update({
+  id: '/research',
+  path: '/research',
   getParentRoute: () => AuthedAppRoute,
 } as any)
 const AuthedAppResponsibilitiesRoute =
@@ -435,6 +441,7 @@ export interface FileRoutesByFullPath {
   '/manager': typeof AuthedAppManagerRoute
   '/memory': typeof AuthedAppMemoryRoute
   '/reachability': typeof AuthedAppReachabilityRoute
+  '/research': typeof AuthedAppResearchRoute
   '/responsibilities': typeof AuthedAppResponsibilitiesRoute
   '/routines': typeof AuthedAppRoutinesRoute
   '/skills': typeof AuthedAppSkillsRoute
@@ -498,6 +505,7 @@ export interface FileRoutesByTo {
   '/manager': typeof AuthedAppManagerRoute
   '/memory': typeof AuthedAppMemoryRoute
   '/reachability': typeof AuthedAppReachabilityRoute
+  '/research': typeof AuthedAppResearchRoute
   '/responsibilities': typeof AuthedAppResponsibilitiesRoute
   '/routines': typeof AuthedAppRoutinesRoute
   '/skills': typeof AuthedAppSkillsRoute
@@ -565,6 +573,7 @@ export interface FileRoutesById {
   '/_authed/_app/manager': typeof AuthedAppManagerRoute
   '/_authed/_app/memory': typeof AuthedAppMemoryRoute
   '/_authed/_app/reachability': typeof AuthedAppReachabilityRoute
+  '/_authed/_app/research': typeof AuthedAppResearchRoute
   '/_authed/_app/responsibilities': typeof AuthedAppResponsibilitiesRoute
   '/_authed/_app/routines': typeof AuthedAppRoutinesRoute
   '/_authed/_app/skills': typeof AuthedAppSkillsRoute
@@ -633,6 +642,7 @@ export interface FileRouteTypes {
     | '/manager'
     | '/memory'
     | '/reachability'
+    | '/research'
     | '/responsibilities'
     | '/routines'
     | '/skills'
@@ -696,6 +706,7 @@ export interface FileRouteTypes {
     | '/manager'
     | '/memory'
     | '/reachability'
+    | '/research'
     | '/responsibilities'
     | '/routines'
     | '/skills'
@@ -762,6 +773,7 @@ export interface FileRouteTypes {
     | '/_authed/_app/manager'
     | '/_authed/_app/memory'
     | '/_authed/_app/reachability'
+    | '/_authed/_app/research'
     | '/_authed/_app/responsibilities'
     | '/_authed/_app/routines'
     | '/_authed/_app/skills'
@@ -913,6 +925,13 @@ declare module '@tanstack/react-router' {
       path: '/reachability'
       fullPath: '/reachability'
       preLoaderRoute: typeof AuthedAppReachabilityRouteImport
+      parentRoute: typeof AuthedAppRoute
+    }
+    '/_authed/_app/research': {
+      id: '/_authed/_app/research'
+      path: '/research'
+      fullPath: '/research'
+      preLoaderRoute: typeof AuthedAppResearchRouteImport
       parentRoute: typeof AuthedAppRoute
     }
     '/_authed/_app/responsibilities': {
@@ -1367,6 +1386,7 @@ interface AuthedAppRouteChildren {
   AuthedAppManagerRoute: typeof AuthedAppManagerRoute
   AuthedAppMemoryRoute: typeof AuthedAppMemoryRoute
   AuthedAppReachabilityRoute: typeof AuthedAppReachabilityRoute
+  AuthedAppResearchRoute: typeof AuthedAppResearchRoute
   AuthedAppResponsibilitiesRoute: typeof AuthedAppResponsibilitiesRoute
   AuthedAppRoutinesRoute: typeof AuthedAppRoutinesRoute
   AuthedAppSkillsRoute: typeof AuthedAppSkillsRoute
@@ -1400,6 +1420,7 @@ const AuthedAppRouteChildren: AuthedAppRouteChildren = {
   AuthedAppManagerRoute: AuthedAppManagerRoute,
   AuthedAppMemoryRoute: AuthedAppMemoryRoute,
   AuthedAppReachabilityRoute: AuthedAppReachabilityRoute,
+  AuthedAppResearchRoute: AuthedAppResearchRoute,
   AuthedAppResponsibilitiesRoute: AuthedAppResponsibilitiesRoute,
   AuthedAppRoutinesRoute: AuthedAppRoutinesRoute,
   AuthedAppSkillsRoute: AuthedAppSkillsRoute,

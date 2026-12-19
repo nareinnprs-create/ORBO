@@ -1,11 +1,13 @@
 import {
   boolean,
+  index,
   pgTable,
   primaryKey,
   text,
   timestamp,
 } from "drizzle-orm/pg-core";
-import { agents } from "./core";
+import { agents, users } from "./core";
+import { jsonb } from "./json";
 
 const createdAt = () =>
   timestamp("created_at", { withTimezone: true }).notNull().defaultNow();
@@ -103,5 +105,49 @@ export const componentFunctions = pgTable(
   },
   (table) => [
     primaryKey({ columns: [table.componentName, table.functionName] }),
+  ],
+);
+
+/** The payload `showEvidenceBundle` is called with: what was analysed and the files behind it. */
+export type EvidenceBundleData = {
+  title: string;
+  caption?: string;
+  summary: string;
+  files: { name: string; size?: string; note?: string }[];
+};
+
+/**
+ * An evidence bundle a Bot produced, listed per Bot and owner.
+ *
+ * Written when a headless turn calls `showEvidenceBundle` and when the browser records the same
+ * call, so a bundle outlives the conversation it was drawn in. Owner-scoped like every other
+ * Bot-owned row; deleting the Bot or the person removes it.
+ */
+export const evidenceBundles = pgTable(
+  "evidence_bundles",
+  {
+    id: text("id").primaryKey(),
+    ownerUserId: text("owner_user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    botId: text("bot_id")
+      .notNull()
+      .references(() => agents.id, { onDelete: "cascade" }),
+    threadId: text("thread_id"),
+    title: text("title").notNull(),
+    caption: text("caption"),
+    summary: text("summary").notNull(),
+    files: jsonb("files")
+      .$type<EvidenceBundleData["files"]>()
+      .notNull()
+      .default([]),
+    createdAt: createdAt(),
+  },
+  (table) => [
+    index("evidence_bundles_owner_bot_idx").on(
+      table.ownerUserId,
+      table.botId,
+      table.createdAt,
+    ),
   ],
 );

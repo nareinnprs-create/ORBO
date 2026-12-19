@@ -14,7 +14,7 @@
  * writing a page plus its receipt — run in one transaction so a crash between the two
  * statements cannot orphan a child or leave a page with no receipt.
  */
-import { and, asc, desc, eq, sql } from "drizzle-orm";
+import { and, asc, desc, eq, isNull, or, sql } from "drizzle-orm";
 import type { Database } from "../db/client";
 import { pageReviews, pages, spaces, threads } from "../db/schema";
 import { PAGE_LIMITS, PageError } from "./errors";
@@ -108,6 +108,11 @@ export type PageStore = {
   pageById: (spaceId: string, id: string) => Promise<PageRecord | null>;
   /** The owner of a thread row, or null when no such thread exists. */
   threadOwner: (threadId: string) => Promise<string | null>;
+  /** The page a thread minted (review save or `source_thread_id`), or null. */
+  pageForThread: (
+    ownerUserId: string,
+    threadId: string,
+  ) => Promise<PageRecord | null>;
 };
 
 function pageRecord(row: typeof pages.$inferSelect): PageRecord {
@@ -414,15 +419,21 @@ export function createPageStore(database: Database): PageStore {
       const draft = pageReviewDraftSchema.parse({ ...input, spaceId });
       await requireSpace(database, ownerUserId, spaceId);
       return database.transaction(async (tx) => {
+        // `tool_call_id` is the key; a live receipt for this thread wins, and a
+        // receipt whose thread was deleted (thread_id null) still folds the same call.
         const [previous] = await tx
           .select()
           .from(pageReviews)
           .where(
             and(
-              eq(pageReviews.threadId, threadId),
               eq(pageReviews.toolCallId, toolCallId),
+              or(
+                eq(pageReviews.threadId, threadId),
+                isNull(pageReviews.threadId),
+              ),
             ),
           )
+          .orderBy(sql`${pageReviews.threadId} is null`)
           .limit(1);
         if (previous) {
           if (previous.spaceId !== spaceId)
@@ -485,6 +496,43 @@ export function createPageStore(database: Database): PageStore {
         .where(eq(threads.threadId, threadId))
         .limit(1);
       return row?.ownerUserId ?? null;
+    },
+
+    async pageForThread(ownerUserId, threadId) {
+      // A review receipt names the page the thread saved; `source_thread_id` covers
+      // a page minted by a plain thread turn. Owner scope is in both statements.
+      const [receipt] = await database
+        .select({ pageId: pageReviews.pageId, spaceId: pageReviews.spaceId })
+        .from(pageReviews)
+        .innerJoin(threads, eq(threads.threadId, pageReviews.threadId))
+        .where(
+          and(
+            eq(pageReviews.threadId, threadId),
+            eq(threads.ownerUserId, ownerUserId),
+          ),
+        )
+        .orderBy(desc(pageReviews.createdAt), desc(pageReviews.toolCallId))
+        .limit(1);
+      if (receipt) {
+        const page = await pageInSpace(
+          database,
+          receipt.spaceId,
+          receipt.pageId,
+        );
+        if (page) return page;
+      }
+      const [row] = await database
+        .select()
+        .from(pages)
+        .where(
+          and(
+            eq(pages.sourceThreadId, threadId),
+            eq(pages.ownerUserId, ownerUserId),
+          ),
+        )
+        .orderBy(desc(pages.updatedAt), desc(pages.id))
+        .limit(1);
+      return row ? pageRecord(row) : null;
     },
   };
 }

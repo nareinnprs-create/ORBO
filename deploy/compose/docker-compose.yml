@@ -140,6 +140,33 @@ services:
       timeout: 5s
       retries: 5
 
+  # The read-only public-page worker research reads a URL through (WS-04). No browser binary, no
+  # database, no credentials beyond its own bearer secret: it fetches one public page per call
+  # through the hardened transport and answers the server's `provider: "browser"` research path.
+  orbo-browser:
+    build:
+      context: ../..
+      dockerfile: apps/browser/Dockerfile
+    image: ${BROWSER_IMAGE:-orbo-browser:latest}
+    pull_policy: ${IMAGE_PULL_POLICY:-build}
+    ports:
+      # Loopback only, like every other secret-bearing service in this file: the server on the host
+      # reaches it here, and a server running inside Compose reaches `orbo-browser:4311` instead.
+      - "127.0.0.1:${ORBO_BROWSER_PORT:-4311}:4311"
+      - "[::1]:${ORBO_BROWSER_PORT:-4311}:4311"
+    environment:
+      # Required, with no default, and at least 24 characters: the worker refuses to start on a
+      # shorter secret (apps/browser/src/index.ts), and a default here would ship a shared one.
+      BROWSER_SECRET: ${BROWSER_SECRET:?BROWSER_SECRET is required (at least 24 characters); generate one with openssl rand -base64 32}
+      # Optional JSON egress policy, same shape as the computer's.
+      ORBO_BROWSER_EGRESS_POLICY: ${ORBO_BROWSER_EGRESS_POLICY:-}
+    healthcheck:
+      test: ["CMD-SHELL", "bun -e \"await fetch('http://localhost:4311/health')\""]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
   # Bot identity is attested by SPIRE when these optional services run.
   #
   # SPIRE issues each computer an SVID based on the container labels set by the supervisor. A

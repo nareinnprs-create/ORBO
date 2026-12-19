@@ -28,8 +28,8 @@ export type RuntimeCapabilities = {
  * The Intelligence contract. Three values are required; see runtimeCapabilities.
  *
  * `licenseToken` is optional. Managed Intelligence derives entitlement from the project key, and
- * `@copilotkit/runtime` declares `licenseToken` optional with a `COPILOTKIT_LICENSE_TOKEN` fallback
- * of its own. A deployment that still holds one keeps passing it; nothing here requires it.
+ * the platform client keeps accepting an optional `COPILOTKIT_LICENSE_TOKEN` fallback. A deployment
+ * that still holds one keeps passing it; nothing here requires it.
  */
 export type IntelligenceSettings = {
   apiUrl: string;

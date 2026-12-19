@@ -209,6 +209,7 @@ function composeEnv(overrides: Record<string, string> = {}): NodeJS.ProcessEnv {
     PICKED_HARNESS_IMAGE: "orbo-langgraph-agui:test",
     ORBO_COMPUTER_TOKEN: "orbo-test-computer-token",
     SUPERVISOR_TOKEN: "orbo-test-supervisor-token",
+    BROWSER_SECRET: "orbo-test-browser-secret-0123456789",
     ...(process.platform === "win32"
       ? { ProgramFiles: process.env.ProgramFiles }
       : {}),
@@ -241,7 +242,7 @@ function runComposeConfig(env: Record<string, string>) {
     services: Record<
       string,
       {
-        environment: Record<string, string>;
+        environment?: Record<string, string>;
         extra_hosts?: string[];
         volumes?: Array<{ type: string; source: string; target: string }>;
       }
@@ -271,7 +272,11 @@ beforeAll(() => {
  * cannot satisfy — withholding both proves only the first, and says nothing about the second.
  */
 test("refuses to configure while either dev token is absent", () => {
-  for (const withheld of ["ORBO_COMPUTER_TOKEN", "SUPERVISOR_TOKEN"] as const) {
+  for (const withheld of [
+    "ORBO_COMPUTER_TOKEN",
+    "SUPERVISOR_TOKEN",
+    "BROWSER_SECRET",
+  ] as const) {
     const env = composeEnv();
     delete env[withheld];
     const result = spawnSync(
@@ -321,6 +326,7 @@ test("publishes every service on a settable port with the documented default", (
     ["SUPERVISOR_PORT", "4500", "4300"],
     ["BOT_PORT", "4200", "4200"],
     ["LANGGRAPH_PORT", "4201", "4201"],
+    ["ORBO_BROWSER_PORT", "4311", "4311"],
   ] as const;
 
   for (const [name, host, container] of published) {
@@ -351,6 +357,7 @@ test("publishes every service that holds a secret on loopback only", () => {
     "BOT_PORT",
     "LANGGRAPH_PORT",
     "PICKED_HARNESS_PORT",
+    "ORBO_BROWSER_PORT",
   ]) {
     const published = [
       ...compose.matchAll(
@@ -658,6 +665,30 @@ test("runs the computer as the pinned browser user everywhere it starts", () => 
   // The directories a non-root browser writes are owned before it runs.
   expect(dockerfile).toContain(
     "chown -R pwuser:pwuser /workspace /profiles /app",
+  );
+});
+
+test("runs the read-only browser worker on the default network with its secret required", () => {
+  const compose = composeFile();
+  const service = compose
+    .split(/^ {2}(?=\S)/m)
+    .find((block) => block.startsWith("orbo-browser:"));
+  expect(service).toBeDefined();
+  expect(service).toContain("dockerfile: apps/browser/Dockerfile");
+  // biome-ignore lint/suspicious/noTemplateCurlyInString: asserting the compose file's literal expansion syntax.
+  expect(service).toContain("image: ${BROWSER_IMAGE:-orbo-browser:latest}");
+  expect(service).toContain(
+    "BROWSER_SECRET: ${BROWSER_SECRET:?BROWSER_SECRET is required",
+  );
+  expect(service).toContain("restart: unless-stopped");
+  expect(service).toContain("http://localhost:4311/health");
+  // The worker holds no database credentials, so it must not be on the data network.
+  expect(service).not.toMatch(/^\s+networks:/m);
+  expect(service).not.toContain("postgres");
+
+  const config = runComposeConfig({});
+  expect(config.services["orbo-browser"]?.environment?.BROWSER_SECRET).toBe(
+    "orbo-test-browser-secret-0123456789",
   );
 });
 

@@ -3,8 +3,9 @@
  *
  * State lives in `page_reviews`, not a status column: GET returns the saved page with
  * its `reviewDraft`, `{ deleted: true, ... }` when the page was removed after saving,
- * or `null` when nothing was ever saved. POST is idempotent by `(threadId, toolCallId)`:
- * the same draft returns the same page (201), a different draft or Space is a 409.
+ * or `null` when nothing was ever saved. POST is idempotent by `tool_call_id` (the
+ * receipt's primary key): the same draft returns the same page (201), a different
+ * draft or Space is a 409, and a receipt whose thread was deleted still folds a retry.
  *
  * A thread may only save into a Space its agent can access (`agent_spaces`), and the
  * check runs at decision time, so revoking access between render and approve answers
@@ -14,11 +15,13 @@
 import { and, eq } from "drizzle-orm";
 import type { MiddlewareHandler } from "hono";
 import { Hono } from "hono";
-import type { AuditStore } from "../audit";
+import { z } from "zod";
+import type { AuditInitiator, AuditStore } from "../audit";
 import type { AppVariables } from "../auth/guards";
 import type { Database } from "../db/client";
 import { agentSpaces, threads } from "../db/schema";
-import { PageError } from "./errors";
+import { type GrantedTool, REFUSAL_MARKER } from "../plugins/tools";
+import { PAGE_LIMITS, PageError } from "./errors";
 import { guard, pageRoutesError } from "./routes";
 import type { PageStore, ReviewedPage, ReviewReceipt } from "./store";
 import {
@@ -88,6 +91,20 @@ export function createReviewRoutes(
     if (owner !== ownerUserId) throw new PageError("Thread not found.", 404);
     return parsed.data;
   }
+
+  /**
+   * The page this conversation minted, for the editor's page<->thread drawer. A
+   * thread that only talked about a page (never saved or reviewed one) answers null.
+   */
+  app.get("/:id/page", requireUser, (context) =>
+    guard(context, async () => {
+      const actor = context.var.actor.id;
+      const threadId = await threadOwnedBy(actor, context.req.param("id"));
+      return context.json({
+        page: await pages.pageForThread(actor, threadId),
+      });
+    }),
+  );
 
   app.get("/:id/reviewed-page/:toolCallId", requireUser, (context) =>
     guard(context, async () => {
@@ -160,4 +177,44 @@ export function createReviewRoutes(
   return app;
 }
 
-export { pageReviewDraftSchema };
+const reviewSpacePageSchema = z
+  .object({
+    spaceId: z.string().min(1),
+    title: z.string().trim().min(1).max(PAGE_LIMITS.title),
+    content: z.string().min(1).max(PAGE_LIMITS.reviewContent),
+  })
+  .strict()
+  // One canonical snapshot for the review card: the client matches it against the
+  // draft it sends back, so the shape must be exactly `{ title, content, spaceId }`.
+  .transform((draft) => ({
+    title: draft.title,
+    content: draft.content,
+    spaceId: draft.spaceId,
+  }));
+
+/**
+ * The `review_space_page` HITL tool (18 §1a, §4): the Bot hands the person a
+ * draft `{ title, content, spaceId }`; nothing is saved until the person approves
+ * it in `PageReviewCard`, which calls the review endpoints above. The tool itself
+ * writes nothing, so it is safe to offer to every live run.
+ */
+export function reviewSpacePageTool(options: {
+  initiator?: AuditInitiator;
+}): GrantedTool {
+  return {
+    name: "review_space_page",
+    ref: "pages/review_space_page",
+    ...(options.initiator ? { initiator: options.initiator } : {}),
+    description:
+      "Offer a page draft for the person to review before saving. Nothing is saved until they approve it in the review card. Use when the person asks to save or create a page in a Space.",
+    parameters: reviewSpacePageSchema,
+    async execute(args) {
+      const parsed = reviewSpacePageSchema.safeParse(args);
+      if (!parsed.success)
+        return `${REFUSAL_MARKER} ${parsed.error.issues[0]?.message ?? "Invalid page draft."}`;
+      return JSON.stringify(parsed.data);
+    },
+  };
+}
+
+export { PAGE_LIMITS, pageReviewDraftSchema };

@@ -4,15 +4,19 @@ import {
   actionProposalToCandidate,
   approvalKindOf,
   assertProposalUnchanged,
+  connectorRefOf,
   defaultMcpRequiresApproval,
   isMcpApprovalExpired,
   isProposalExpired,
+  legacyDecisionToApprovalDecision,
   MCP_APPROVAL_TTL_MS,
   mapActionProposalStatus,
+  mcpApprovalToApprovalInput,
   mcpApprovalToCandidate,
   mcpReceiptKey,
   type OrboMcpApproval,
   proposalDigest,
+  proposalToApprovalInput,
 } from "../src/approvals/interop";
 import { decideAction } from "../src/approvals/policy";
 import {
@@ -98,6 +102,8 @@ function memoryStore(options: {
         id: `request-${requests.size + 1}`,
         ownerUserId: action.actorId,
         action: structuredClone(action),
+        approvalKind: approvalKindOf(action.toolRef),
+        connectorRef: connectorRefOf(action.target),
         status: "pending",
         decision: null,
         result: null,
@@ -542,4 +548,76 @@ test("Legacy mcp representative: approved call runs once; tampered arguments nev
   } finally {
     execute.mockRestore();
   }
+});
+
+test("slice 2: approval_kind and connector_ref are derived from the candidate", () => {
+  expect(approvalKindOf("action/email.send")).toBe("action");
+  expect(approvalKindOf("mcp/gmail/send")).toBe("mcp");
+  expect(approvalKindOf("computer_click")).toBe("tool");
+  expect(connectorRefOf({ connectionId: "google-1" })).toBe("google-1");
+  expect(connectorRefOf({ connectionId: "  " })).toBeNull();
+  expect(connectorRefOf({ tool: "gmail/send" })).toBeNull();
+  expect(connectorRefOf(null)).toBeNull();
+});
+
+test("slice 2: legacy decision bodies translate onto canonical decisions", () => {
+  expect(legacyDecisionToApprovalDecision({ decision: "approve" })).toBe(
+    "allow_once",
+  );
+  expect(
+    legacyDecisionToApprovalDecision({ decision: "approve", remember: true }),
+  ).toBe("allow_always");
+  expect(legacyDecisionToApprovalDecision({ decision: "deny" })).toBe("deny");
+  expect(() => legacyDecisionToApprovalDecision({ decision: "maybe" })).toThrow(
+    "approve or deny",
+  );
+  expect(() => legacyDecisionToApprovalDecision({})).toThrow("approve or deny");
+});
+
+test("slice 2: proposal and mcp adapters keep their identity and refuse expired rows", async () => {
+  const proposal = museProposal();
+  proposal.hash = proposalDigest(proposal);
+  const input = proposalToApprovalInput("owner", proposal);
+  expect(input.approvalKind).toBe("action");
+  expect(input.connectorRef).toBe("google-1");
+  expect(input.candidate.toolRef).toBe("action/email.send");
+  expect(() =>
+    proposalToApprovalInput("owner", museProposal({ status: "succeeded" })),
+  ).toThrow("already decided");
+  expect(() =>
+    proposalToApprovalInput(
+      "owner",
+      museProposal({ expiresAt: new Date(Date.now() - 1000).toISOString() }),
+    ),
+  ).toThrow("expired");
+  const mcp = mcpApprovalToApprovalInput("owner", dotsApproval());
+  expect(mcp.approvalKind).toBe("mcp");
+  expect(mcp.connectorRef).toBe("conn-gmail");
+  expect(mcp.candidate.toolRef).toBe("mcp/gmail/send");
+  expect(() =>
+    mcpApprovalToApprovalInput(
+      "owner",
+      dotsApproval({ createdAt: Date.now() - MCP_APPROVAL_TTL_MS - 1 }),
+    ),
+  ).toThrow("expired");
+});
+
+test("slice 2: the inbox exposes approvalKind and connectorRef for a mapped mcp approval", async () => {
+  const { store } = memoryStore({ preferences: { enabled: true } });
+  const service = createApprovalService(store);
+  await expect(
+    service.gate(
+      mcpApprovalToApprovalInput("owner", dotsApproval(), {
+        continuation: threadContext({
+          toolCallId: "dots-call-1",
+          toolName: "request_connection_action",
+        }),
+      }).candidate,
+    ),
+  ).rejects.toMatchObject({ name: "HeadlessToolSuspension" });
+  const inbox = await service.inbox("owner");
+  expect(inbox.requests[0]).toMatchObject({
+    approvalKind: "mcp",
+    connectorRef: "conn-gmail",
+  });
 });

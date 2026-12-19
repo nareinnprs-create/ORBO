@@ -2,6 +2,7 @@ import {
   IconBolt,
   IconBox,
   IconChartPie,
+  IconFileSearch,
   IconLayoutDashboard,
   IconLogout,
   IconNotebook,
@@ -449,6 +450,24 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
                 <IconChartPie />
               </div>
               <span className="text-sm">Finance</span>
+            </SidebarMenuButton>
+          </SidebarMenuItem>
+          <SidebarMenuItem>
+            {/* Research briefs from the public web, as Work; a person's own runs, no Admin. */}
+            <SidebarMenuButton
+              className="hover:bg-foreground/5 h-10"
+              render={(props) => (
+                <Link
+                  {...props}
+                  to="/research"
+                  activeProps={{ className: "bg-foreground/5" }}
+                />
+              )}
+            >
+              <div className="size-[28px] flex items-center justify-center">
+                <IconFileSearch />
+              </div>
+              <span className="text-sm">Research</span>
             </SidebarMenuButton>
           </SidebarMenuItem>
           <SidebarMenuItem>

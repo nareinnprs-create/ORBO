@@ -18,6 +18,15 @@
  *
  * Neither method is reachable by the person themselves: the routes that call them are
  * administrator-only. A self-service export would be a separate, narrower projection.
+ *
+ * RETENTION after `includeAccount: true` (the whole-account path):
+ * - Kept on purpose: `audit_events` rows already written, and the `revoked_access` row that
+ *   deny-lists the address so a later sign-in cannot silently recreate the account. The audit
+ *   trail's own retention owns those rows; erasure does not shorten it.
+ * - Removed: owned rows listed above, the `users` row, and everything with `on delete cascade`
+ *   from it (sessions, accounts, user roles, memberships, SCIM identity rows, ...).
+ * - The erasure itself is recorded on the audit trail and in governance DSR history by the route.
+ * - Without `includeAccount` the account row stays and keeps its profile and sign-in links.
  */
 import { and, asc, desc, eq } from "drizzle-orm";
 import { type AuditStore, recordAuditEvent } from "../audit";

@@ -71,6 +71,11 @@ export type EnterpriseOverview = {
     connectionId: string;
     baseUrl: string | null;
     rotating: boolean;
+    rotation: {
+      supported: boolean;
+      mode: "environment";
+      steps: string[];
+    };
   };
   otel: { configured: boolean };
   actionRecordRetentionDays: number;

@@ -107,9 +107,16 @@ export function createWorker(
       return json(429, {
         error: { code: "busy", message: "Browser is busy. Retry shortly." },
       });
+    // Per-request options only: the capture is always the snapshot-only `capturePage`, never a
+    // test seam; `html: false` drops the sanitised markup from the response (text snapshot only).
+    const { capture: _seam, ...captureOptions } = options;
+    const includeHtml = (body as { html?: unknown } | null)?.html !== false;
     busy = true;
     try {
-      return json(200, await capture(target, options));
+      const page = await capture(target, captureOptions);
+      if (includeHtml) return json(200, page);
+      const { html: _html, ...snapshot } = page;
+      return json(200, snapshot);
     } catch (error) {
       return errorResponse(error);
     } finally {

@@ -1,6 +1,9 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { BotSubpage } from "@/components/bot-profile/bot-subpage";
-import { ReaSections } from "@/components/bot-profile/rea";
+import {
+  EvidenceBundlesSection,
+  ReaSections,
+} from "@/components/bot-profile/rea";
 
 export const Route = createFileRoute("/_authed/_app/bots/$agentId/rea")({
   component: ReaPage,
@@ -14,7 +17,12 @@ function ReaPage() {
       description="The reverse-engineering tools this Bot may be offered, and what they may touch."
       title="Reverse engineering"
     >
-      {(agent) => <ReaSections agent={agent} />}
+      {(agent) => (
+        <>
+          <ReaSections agent={agent} />
+          <EvidenceBundlesSection agentId={agent.id} />
+        </>
+      )}
     </BotSubpage>
   );
 }

@@ -1,22 +1,177 @@
 import { createHash } from "node:crypto";
 import { HttpAgent, type Message, type RunAgentInput } from "@ag-ui/client";
 import { EventSchemas } from "@ag-ui/core/schemas";
-import type { BuiltInAgentClassicConfig } from "@copilotkit/runtime/v2";
 import type { Subscription } from "rxjs";
 import {
   clearDesktopConnectionFailure,
   recordDesktopConnectionFailure,
 } from "../desktop-connection-failure";
 
-// Use the model contract of the runtime we actually ship, without a second AI SDK version.
-export type PlanLanguageModel = Extract<
-  BuiltInAgentClassicConfig["model"],
-  { specificationVersion: "v3" }
->;
-type Options = Parameters<PlanLanguageModel["doStream"]>[0];
-type StreamResult = Awaited<ReturnType<PlanLanguageModel["doStream"]>>;
-type Part = StreamResult["stream"] extends ReadableStream<infer T> ? T : never;
-type GenerateResult = Awaited<ReturnType<PlanLanguageModel["doGenerate"]>>;
+// The AI SDK v3 language-model contract, restated in the narrow slice this bridge implements. It
+// used to be extracted from the retired runtime's `BuiltInAgentClassicConfig["model"]`; keeping the
+// shape here removes the type-only dependency on `@copilotkit/runtime` while staying structurally
+// compatible with the `ai` package `agent-loop.ts` loads for `streamText`.
+type PlanLanguageModel = {
+  readonly specificationVersion: "v3";
+  readonly provider: string;
+  readonly modelId: string;
+  readonly supportedUrls:
+    | PromiseLike<Record<string, RegExp[]>>
+    | Record<string, RegExp[]>;
+  doGenerate(options: PlanCallOptions): Promise<PlanGenerateResult>;
+  doStream(options: PlanCallOptions): Promise<PlanStreamResult>;
+};
+type PlanCallOptions = {
+  prompt: PlanPrompt;
+  tools?: readonly {
+    type: string;
+    name: string;
+    description?: string;
+    inputSchema: unknown;
+  }[];
+  maxOutputTokens?: number;
+  temperature?: number;
+  stopSequences?: string[];
+  topP?: number;
+  topK?: number;
+  presencePenalty?: number;
+  frequencyPenalty?: number;
+  abortSignal?: AbortSignal;
+  [key: string]: unknown;
+};
+type PlanTextPart = { type: "text"; text: string };
+type PlanFilePart = {
+  type: "file";
+  data: string | Uint8Array | URL;
+  mediaType: string;
+  filename?: string;
+};
+type PlanToolCallPart = {
+  type: "tool-call";
+  toolCallId: string;
+  toolName: string;
+  input: unknown;
+};
+type PlanToolResultPart = {
+  type: "tool-result";
+  toolCallId: string;
+  toolName: string;
+  output:
+    | { type: "text"; value: string }
+    | { type: "json"; value: unknown }
+    | { type: "error-text"; value: string }
+    | { type: "error-json"; value: unknown }
+    | { type: "content"; value: unknown[] }
+    | { type: "execution-denied"; reason?: string };
+};
+type PlanReasoningPart = { type: "reasoning"; text: string };
+type PlanMessage = (
+  | { role: "system"; content: string }
+  | { role: "user"; content: string | (PlanTextPart | PlanFilePart)[] }
+  | {
+      role: "assistant";
+      content:
+        | string
+        | (
+            | PlanTextPart
+            | PlanFilePart
+            | PlanReasoningPart
+            | PlanToolCallPart
+            | PlanToolResultPart
+          )[];
+    }
+  | {
+      role: "tool";
+      content: (PlanToolResultPart | { type: "tool-approval-response" })[];
+    }
+) & { providerOptions?: Record<string, unknown> };
+type PlanPrompt = readonly PlanMessage[];
+type PlanFinishReason = {
+  unified:
+    | "stop"
+    | "length"
+    | "content-filter"
+    | "tool-calls"
+    | "error"
+    | "other";
+  raw: string | undefined;
+};
+type PlanUsage = {
+  inputTokens: {
+    total: number | undefined;
+    noCache: number | undefined;
+    cacheRead: number | undefined;
+    cacheWrite: number | undefined;
+  };
+  outputTokens: {
+    total: number | undefined;
+    text: number | undefined;
+    reasoning: number | undefined;
+  };
+  raw?: Record<string, unknown>;
+};
+type PlanGenerateResult = {
+  content: PlanContentPart[];
+  finishReason: PlanFinishReason;
+  usage: PlanUsage;
+  warnings: unknown[];
+};
+type PlanStreamResult = {
+  stream: ReadableStream<PlanPart>;
+};
+type PlanContentPart =
+  | { type: "text"; text: string }
+  | {
+      type: "tool-call";
+      toolCallId: string;
+      toolName: string;
+      input: string;
+    };
+type PlanPart =
+  | { type: "text-start"; id: string }
+  | { type: "text-delta"; id: string; delta: string }
+  | { type: "text-end"; id: string }
+  | { type: "reasoning-start"; id: string }
+  | { type: "reasoning-delta"; id: string; delta: string }
+  | { type: "reasoning-end"; id: string }
+  | {
+      type: "tool-input-start";
+      id: string;
+      toolName: string;
+    }
+  | { type: "tool-input-delta"; id: string; delta: string }
+  | { type: "tool-input-end"; id: string }
+  | {
+      type: "tool-call";
+      toolCallId: string;
+      toolName: string;
+      input: string;
+    }
+  | {
+      type: "tool-result";
+      toolCallId: string;
+      toolName: string;
+      output: unknown;
+    }
+  | {
+      type: "tool-error";
+      toolCallId: string;
+      toolName?: string;
+      error: unknown;
+    }
+  | { type: "stream-start"; warnings: readonly unknown[] }
+  | { type: "response-metadata"; [key: string]: unknown }
+  | {
+      type: "finish";
+      finishReason: PlanFinishReason;
+      usage: PlanUsage;
+    }
+  | { type: "raw"; rawValue: unknown }
+  | { type: "error"; error: unknown };
+type Options = PlanCallOptions;
+type StreamResult = PlanStreamResult;
+type Part = PlanPart;
+type GenerateResult = PlanGenerateResult;
 
 export type PlanModelConfig = {
   provider: "chatgpt" | "claude";
@@ -86,31 +241,42 @@ export function planMessages(prompt: Options["prompt"]): Message[] {
       messages.push({
         id,
         role: "user",
-        content: message.content.map((part) => {
-          if (part.type === "text") return { type: "text", text: part.text };
-          if (!part.mediaType.startsWith("image/"))
+        content: (typeof message.content === "string"
+          ? [{ type: "text", text: message.content }]
+          : (message.content as readonly (PlanTextPart | PlanFilePart)[])
+        ).map((part) => {
+          if (part.type === "text")
+            return { type: "text", text: (part as PlanTextPart).text };
+          if (part.type !== "file")
+            throw new Error("Plan models cannot receive this content part.");
+          const file = part as PlanFilePart;
+          if (!file.mediaType.startsWith("image/"))
             throw new Error(
-              `Plan models cannot receive ${part.mediaType} attachments.`,
+              `Plan models cannot receive ${file.mediaType} attachments.`,
             );
-          const data = part.data;
+          const data = file.data;
           return {
             type: "image",
             source:
               data instanceof URL
-                ? { type: "url", value: data.href, mimeType: part.mediaType }
+                ? { type: "url", value: data.href, mimeType: file.mediaType }
                 : {
                     type: "data",
                     value:
                       typeof data === "string"
                         ? data
                         : Buffer.from(data).toString("base64"),
-                    mimeType: part.mediaType,
+                    mimeType: file.mediaType,
                   },
           };
         }),
       });
     } else if (message.role === "assistant") {
-      const toolCalls = message.content.flatMap((part) =>
+      const parts =
+        typeof message.content === "string"
+          ? [{ type: "text" as const, text: message.content }]
+          : message.content;
+      const toolCalls = parts.flatMap((part) =>
         part.type === "tool-call"
           ? [
               {
@@ -127,7 +293,7 @@ export function planMessages(prompt: Options["prompt"]): Message[] {
       messages.push({
         id,
         role: "assistant",
-        content: message.content
+        content: parts
           .flatMap((part) => (part.type === "text" ? [part.text] : []))
           .join(""),
         ...(toolCalls.length ? { toolCalls } : {}),
@@ -142,9 +308,11 @@ export function planMessages(prompt: Options["prompt"]): Message[] {
         const content =
           output.type === "execution-denied"
             ? `Tool execution denied: ${output.reason ?? "not approved"}`
-            : typeof output.value === "string"
+            : output.type === "text" || output.type === "error-text"
               ? output.value
-              : JSON.stringify(output.value);
+              : "value" in output
+                ? JSON.stringify(output.value)
+                : JSON.stringify(output);
         messages.push({
           id: `result-${part.toolCallId}`,
           role: "tool",
@@ -235,7 +403,13 @@ export class PlanModel implements PlanLanguageModel {
         const text = texts.get(part.id);
         if (text) text.text += part.delta;
       }
-      if (part.type === "tool-call") content.push(part);
+      if (part.type === "tool-call")
+        content.push({
+          type: "tool-call",
+          toolCallId: part.toolCallId,
+          toolName: part.toolName,
+          input: part.input,
+        });
       if (part.type === "finish") finish = part;
       if (part.type === "error") throw part.error;
     }

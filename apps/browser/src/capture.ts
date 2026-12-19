@@ -5,7 +5,8 @@
  * enforced). The snapshot is a text/html capture: `{ url, title, text, html, contentType }` where
  * `text` is the visible text with scripts/styles removed and whitespace collapsed, capped at
  * `maxTextChars`. No JavaScript is executed, no cookies are kept, nothing is written: the worker is
- * read-only by construction.
+ * read-only by construction. This is a snapshot-only worker (no headless browser, no screenshot);
+ * callers that need a rendered page use the Bot's computer (`agent-orbo-computer`).
  *
  * `html` is the sanitised markup kept for callers that want structure: script, style, iframe, object,
  * embed, form, link and meta tags are removed, as are inline event handlers and `javascript:` URLs.

@@ -34,6 +34,7 @@ const ruleChange = z
   );
 
 import { HeadlessToolSuspension } from "../computer/headless-tools";
+import { legacyDecisionToApprovalDecision } from "./interop";
 
 export function createApprovalRoutes(
   service: ApprovalService,
@@ -193,6 +194,63 @@ export function createApprovalRoutes(
   routes.delete("/rules/:id", async (context) => {
     await service.revoke(context.var.actor.id, context.req.param("id"));
     return context.json({ revoked: true });
+  });
+  return routes;
+}
+
+/**
+ * `/api/actions` — the legacy ActionProposal surface (legacy `POST /api/actions/:id/decide`),
+ * mapped onto the canonical gate. It is a mount of its own so `/api/actions/:id/decide` never
+ * collides with `/api/approvals`; the decision body (`approve`/`deny`, optional `remember`) is
+ * translated by `legacyDecisionToApprovalDecision` and the result is the canonical request, with
+ * the legacy proposal status derived from it so an old client reads the vocabulary it expects.
+ */
+export function createActionAdapterRoutes(
+  service: ApprovalService,
+  requireUser: MiddlewareHandler<{ Variables: AppVariables }>,
+) {
+  const routes = new Hono<{ Variables: AppVariables }>();
+  routes.use("*", requireUser);
+  routes.onError((error, context) =>
+    error instanceof SyntaxError
+      ? context.json({ error: "Supply a valid request." }, 400)
+      : context.json(
+          { error: error.message },
+          error instanceof ApprovalNotFoundError
+            ? 404
+            : error instanceof ApprovalRefusedError ||
+                error instanceof z.ZodError
+              ? 400
+              : 500,
+        ),
+  );
+  routes.post("/:id/decide", async (context) => {
+    const body = (await context.req.json().catch(() => null)) as {
+      decision?: unknown;
+      remember?: unknown;
+    } | null;
+    const decision = legacyDecisionToApprovalDecision(body ?? {});
+    const request = await service.decide(
+      context.var.actor.id,
+      context.req.param("id"),
+      decision,
+    );
+    return context.json({
+      id: request.id,
+      status: request.status,
+      // The legacy status machine's view of the same row: approved→executing, denied→denied,
+      // completed→succeeded (failed when the saved result carries an error).
+      proposalStatus:
+        request.status === "approved"
+          ? "executing"
+          : request.status === "denied"
+            ? "denied"
+            : request.status === "completed"
+              ? request.result?.error
+                ? "failed"
+                : "succeeded"
+              : "awaiting_review",
+    });
   });
   return routes;
 }

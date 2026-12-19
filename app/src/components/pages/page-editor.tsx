@@ -27,6 +27,7 @@ import {
 import { savePageMutationOptions } from "@/lib/pages/mutations";
 import { type PageRecord, pageQueryOptions } from "@/lib/pages/queries";
 import { queryClient } from "@/query-client";
+import { PageConversationDrawer } from "./conversation-drawer";
 import { PageReviewCard } from "./review-card";
 
 const STATUS_LABEL: Record<string, string> = {
@@ -95,6 +96,9 @@ export function PageEditor({
   const draft = state.draft;
   const source = draft?.content ?? "";
   const inspection = useMemo(() => inspectMarkdown(source), [source]);
+  // The conversation behind this page: the review thread in the URL wins, then the
+  // thread that minted the page (`sourceThreadId`, kept when the thread row exists).
+  const conversationThreadId = reviewThreadId ?? pageQuery.data?.sourceThreadId;
 
   const applyValue = useCallback(
     (value: string, caret?: number) => {
@@ -225,6 +229,19 @@ export function PageEditor({
           >
             Save now
           </Button>
+          <PageConversationDrawer
+            pageId={pageId}
+            title={draft.title}
+            threadId={conversationThreadId}
+          >
+            {reviewThreadId ? (
+              <PageReviewCard
+                threadId={reviewThreadId}
+                toolCallId={`editor-${pageId}-${state.page?.revision ?? 1}`}
+                draft={{ title: draft.title, content: draft.content, spaceId }}
+              />
+            ) : null}
+          </PageConversationDrawer>
           {reviewThreadId ? (
             <Button
               size="xs"

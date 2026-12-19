@@ -81,13 +81,19 @@ export const pages = pgTable(
  * Review-before-save receipts (08 §7; 18 §4). One row per `(threadId, toolCallId)`:
  * a double-submit returns the same page, a different draft answers 409, and the row
  * outlives the page so a retried approval can never recreate a deleted page.
+ *
+ * The receipt outlives the thread too: `thread_id` is nullable and `set null`, not
+ * `cascade`, so deleting the conversation keeps the proof that a draft was approved
+ * and saved instead of erasing the page's history with it. A null `thread_id` has no
+ * live conversation to retry from; `createReviewed` folds such rows by
+ * `(pageId, toolCallId)` before inserting a fresh receipt.
  */
 export const pageReviews = pgTable(
   "page_reviews",
   {
-    threadId: text("thread_id")
-      .notNull()
-      .references(() => threads.threadId, { onDelete: "cascade" }),
+    threadId: text("thread_id").references(() => threads.threadId, {
+      onDelete: "set null",
+    }),
     toolCallId: text("tool_call_id").notNull(),
     pageId: text("page_id").notNull(),
     spaceId: text("space_id")
@@ -98,8 +104,9 @@ export const pageReviews = pgTable(
     createdAt: createdAt(),
   },
   (table) => [
-    primaryKey({ columns: [table.threadId, table.toolCallId] }),
+    primaryKey({ columns: [table.toolCallId] }),
     index("page_reviews_page_idx").on(table.pageId),
+    index("page_reviews_thread_idx").on(table.threadId),
   ],
 );
 

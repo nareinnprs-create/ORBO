@@ -1,10 +1,4 @@
 import type { Tool } from "@ag-ui/client";
-import {
-  formatSkillCatalog,
-  loadSkill,
-  readSkillFile,
-  SkillRegistry,
-} from "@copilotkit/runtime/internal/learned-skills";
 import { z } from "zod";
 import type {
   LearningDeliveryStatus,
@@ -12,10 +6,17 @@ import type {
   LearningTarget,
 } from "../../../shared/learning";
 import type { OrboIntelligenceLike } from "../copilot-layer/thread-store";
+import {
+  formatSkillCatalog,
+  loadSkill,
+  readSkillFile,
+  SkillRegistry,
+} from "./learned-skills";
 import type { LearningSettingsStore } from "./settings";
 
-// This published internal export is pinned to runtime 1.73.1. Keep its use here: the SDK owns
-// archive verification, refresh, revocation and stale-cache policy for every ORBO framework.
+// The registry lives in-repo (`./learned-skills.ts`), vendored from the runtime's published internal
+// learned-skills export; it owns archive verification, refresh, revocation and stale-cache policy
+// for every ORBO framework, so no third-party runtime package is required.
 export type LearnedSkillInvocation = {
   readonly catalog: string;
   readonly tools: readonly Tool[];
@@ -107,10 +108,7 @@ export function createLearningRuntime(options: {
   client: OrboIntelligenceLike;
   freshnessWindowMs?: number;
 }) {
-  const { store, client: typedClient } = options;
-  // The SDK registry is typed against the retired nominal client class; the structural
-  // OrboIntelligence satisfies every method it calls (getLearnedSkillsSnapshot/Snapshots).
-  const client = typedClient as never as OrboIntelligenceLike;
+  const { store, client } = options;
   const registries = new Map<string, SkillRegistry>();
   const registryKey = (target: LearningTarget) =>
     JSON.stringify([target.containerId, target.revision]);
@@ -119,7 +117,7 @@ export function createLearningRuntime(options: {
     let registry = registries.get(key);
     if (!registry) {
       registry = new SkillRegistry({
-        client: client as never,
+        client,
         containerId: target.containerId,
         ...(target.revision ? { revision: target.revision } : {}),
         ...(options.freshnessWindowMs === undefined

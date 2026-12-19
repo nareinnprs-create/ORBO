@@ -234,11 +234,11 @@ function BotChat({ agentId, name }: { agentId: string; name: string }) {
           {/*
            * Keyed on the thread as well as the agent. Switching agents was already handled by
            * `agentId`, but `startNew` changes only the thread while the agent stays put, and the
-           * packaged chat's own `startNewThread`/`setActiveThreadId` are proven no-ops once
-           * `threadId` is a controlled prop (node_modules/@copilotkit/react-core/dist/copilotkit-
-           * C4RqjAba.mjs:226-254): asking it to start over does nothing while it still holds the
-           * old id. A key that omits the thread would leave the previous conversation on screen
-           * under a composer that silently posts to the new one.
+           * chat's own `startNewThread`/`setActiveThreadId` are no-ops once `threadId` is a
+           * controlled prop (app/src/lib/client-runtime/react.tsx, `CopilotChatConfigurationProvider`):
+           * asking it to start over does nothing while it still holds the old id. A key that omits
+           * the thread would leave the previous conversation on screen under a composer that
+           * silently posts to the new one.
            */}
           {threadId ? (
             <CopilotChat
