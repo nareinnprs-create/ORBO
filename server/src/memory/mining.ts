@@ -4,8 +4,10 @@
  * Offer then claim, like `channels/summary.ts`. The offer is derived from the tables rather than
  * from an event, so a missed sweep costs ten seconds where a missed event would cost the memory.
  *
- * shortcut: covers channel conversations only — a direct /bot chat has no thread row to read back,
- * so there is nothing to mine until those gain a durable transcript.
+ * shortcut: covers channel conversations only. A direct /bot chat now gets a `threads` row from
+ * `POST /api/threads/mint`, but it keeps no channel mapping (`intelligence_channel_mappings`), so
+ * the offer query below never sees it; mining direct chats needs a threads-driven offer with the
+ * owner and Bot off that row, added when direct-chat mining is wanted.
  */
 import { and, eq, isNull, notExists, sql } from "drizzle-orm";
 import { readFiring } from "../../../shared/routine-firing";

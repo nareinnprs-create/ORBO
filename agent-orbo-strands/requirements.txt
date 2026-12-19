@@ -5,4 +5,4 @@ litellm==1.106.0
 # version the other harnesses use) cannot resolve. Follow strands' own constraint.
 fastapi==0.144.0
 python-multipart
-uvicorn[standard]
+uvicorn[standard]==0.34.3

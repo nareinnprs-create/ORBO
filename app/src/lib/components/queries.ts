@@ -70,7 +70,31 @@ export type EvidenceBundleRecord = {
 export const evidenceBundleKeys = {
   all: ["evidence-bundles"] as const,
   list: (agentId: string) => ["evidence-bundles", agentId] as const,
+  detail: (agentId: string, id: string) =>
+    ["evidence-bundles", agentId, "detail", id] as const,
 };
+
+/** One evidence bundle of one Bot, owner-scoped by the server. */
+export function evidenceBundleQueryOptions(
+  agentId: string | undefined,
+  id: string | undefined,
+) {
+  return queryOptions({
+    queryKey: evidenceBundleKeys.detail(agentId ?? "", id ?? ""),
+    enabled:
+      Boolean(agentId) && Boolean(id) && !isPlaceholderBot(agentId ?? ""),
+    queryFn: async (): Promise<EvidenceBundleRecord> => {
+      const payload = await client<EvidenceBundleRecord>(
+        `/api/evidence-bundles/${encodeURIComponent(id ?? "")}?botId=${encodeURIComponent(agentId ?? "")}`,
+        "bundle",
+        { fallback: "This evidence bundle could not be loaded." },
+      );
+      if (!payload)
+        throw new Error("This evidence bundle could not be loaded.");
+      return payload;
+    },
+  });
+}
 
 /** The newest evidence bundles of one Bot, owner-scoped by the server. */
 export function evidenceBundlesQueryOptions(agentId: string | undefined) {

@@ -10,7 +10,7 @@
  * its brief); `run: false` only enqueues for a worker sweep. A live run needs the caller to be
  * allowed to act as the bot (`canUseBot`), the same check the computer routes use.
  */
-import { and, desc, eq, like } from "drizzle-orm";
+import { and, desc, eq, sql } from "drizzle-orm";
 import { Hono, type MiddlewareHandler } from "hono";
 import { bodyLimit } from "hono/body-limit";
 
@@ -34,7 +34,12 @@ export type ResearchRoutesDeps = {
   ledger: TaskLedger;
   queue: WorkQueue;
   /** Reads the task rows for `GET /api/research`; absent, the list endpoint answers empty. */
-  database?: Pick<Database, "select">;
+  database?: Database;
+  /**
+   * Test seam for the list: when present, answers the task rows directly instead of reading the
+   * database, so the route's scoping and brief/error shaping can be driven without Postgres.
+   */
+  taskSource?: ResearchTaskSource;
   canUseBot: BotAccessCheck;
   transport: ResearchTransport;
   /** Live research is only offered when the deployment configured a connector or the browser. */
@@ -105,6 +110,51 @@ export type ResearchRunSummary = {
 };
 
 export type ResearchListPage = { runs: ResearchRunSummary[] };
+
+/**
+ * A task row as the list reads it. Narrowed so a test can drive the route with an in-memory array
+ * instead of a database: the route only ever calls `select().from(tasks).where(...)`.
+ */
+export type ResearchTaskRow = {
+  id: string;
+  key: string;
+  producerKind: Task["producer"]["kind"];
+  producerId: string;
+  scheduledFor: Date;
+  status: Task["status"];
+  createdAt: Date;
+};
+
+export type ResearchTaskSource = {
+  listResearchTasks(input: { actorId: string }): Promise<ResearchTaskRow[]>;
+};
+
+/**
+ * The production source: every research task whose key names this actor, newest first, at most 25.
+ *
+ * The actor is matched on `research:<actorId>:` with `substr` rather than `LIKE`: a person id
+ * holding `%` or `_` is a literal here, and the scope cannot be widened by a wildcard.
+ */
+export function databaseResearchTaskSource(
+  database: NonNullable<ResearchRoutesDeps["database"]>,
+): ResearchTaskSource {
+  return {
+    async listResearchTasks({ actorId }) {
+      const prefix = `research:${actorId}:`;
+      return database
+        .select()
+        .from(tasks)
+        .where(
+          and(
+            eq(tasks.producerKind, RESEARCH_PRODUCER_KIND),
+            sql`substr(${tasks.key}, 1, ${prefix.length}) = ${prefix}`,
+          ),
+        )
+        .orderBy(desc(tasks.createdAt))
+        .limit(25);
+    },
+  };
+}
 
 /** What `runResearchTask` writes into the receipt detail for a research run: one JSON line. */
 export function receiptDetail(result: ResearchResult): string {
@@ -231,18 +281,17 @@ export function createResearchRoutes(
 
   routes.get("/", async (context) => {
     const actor = context.var.actor;
-    if (!deps.database) return context.json({ runs: [] });
-    const rows = await deps.database
-      .select()
-      .from(tasks)
-      .where(
-        and(
-          eq(tasks.producerKind, RESEARCH_PRODUCER_KIND),
-          like(tasks.key, `research:${actor.id}:%`),
-        ),
-      )
-      .orderBy(desc(tasks.createdAt))
-      .limit(25);
+    const source =
+      deps.taskSource ??
+      (deps.database ? databaseResearchTaskSource(deps.database) : null);
+    if (!source) return context.json({ runs: [] });
+    // The scope is enforced here as well as in the query: a source that returned a task another
+    // person asked for is filtered out, never shown.
+    const rows = (await source.listResearchTasks({ actorId: actor.id })).filter(
+      (row) =>
+        row.producerKind === RESEARCH_PRODUCER_KIND &&
+        row.key.startsWith(`research:${actor.id}:`),
+    );
     const runs: ResearchRunSummary[] = [];
     for (const row of rows) {
       const task: Task = {

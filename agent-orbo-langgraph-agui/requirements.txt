@@ -15,5 +15,5 @@ langchain-google-genai==4.4.2
 # Same fastapi pin as the other Python harnesses (agent-orbo-pydantic-ai, agent-orbo-ag2, agent-orbo-langroid).
 fastapi==0.144.0
 python-multipart
-uvicorn[standard]
+uvicorn[standard]==0.34.3
 httpx>=0.28,<1

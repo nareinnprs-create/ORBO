@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react";
 import { z } from "zod";
 import type { GalleryComponent } from "@/lib/copilot/gallery-registry";
 import { GalleryFrame } from "./frame";
@@ -6,9 +7,65 @@ import { GalleryFrame } from "./frame";
  * Reverse-engineering results the REA tools produce: the evidence bundle a pass leaves behind and
  * the diff between two versions of a binary.
  *
- * There is no bundle store on the server, so a component shows what the Bot passes it — the
- * summary it wrote and the files it names — rather than fetching anything.
+ * A bundle shown in a live chat is also archived for the Bot's list (`EvidenceBundlesSection`): the
+ * server records the ones a headless turn produces itself, and the gallery card records the ones
+ * the browser draws through `POST /api/evidence-bundles` (owner + Bot scoped). Recording is
+ * additive: a failed archive write never stops the card from showing.
  */
+
+export type EvidenceBundleInput = {
+  title?: string;
+  caption?: string;
+  summary?: string;
+  files?: { name: string; size?: string; note?: string }[];
+};
+
+/**
+ * Record a bundle the browser drew for `agentId`. One POST per distinct payload per Bot: the card
+ * can re-render while the run streams, and a repeated call must not write a second row.
+ */
+export async function recordEvidenceBundle(
+  agentId: string | undefined,
+  data: EvidenceBundleInput,
+  threadId?: string | null,
+): Promise<void> {
+  if (!agentId || !data.title || !data.summary) return;
+  try {
+    const response = await fetch("/api/evidence-bundles", {
+      method: "POST",
+      credentials: "include",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        botId: agentId,
+        ...(threadId ? { threadId } : {}),
+        title: data.title,
+        ...(data.caption ? { caption: data.caption } : {}),
+        summary: data.summary,
+        files: data.files ?? [],
+      }),
+    });
+    if (!response.ok) return;
+  } catch {
+    // The card is already on screen; an unreachable archive is not something to show the person.
+  }
+}
+
+function useRecordEvidenceBundle(
+  agentId: string | undefined,
+  threadId: string | undefined,
+  data: EvidenceBundleInput,
+): void {
+  const sent = useRef<string | null>(null);
+  const payload = JSON.stringify(data);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: keyed on the serialized payload, not object identity.
+  useEffect(() => {
+    if (!agentId || !data.title || !data.summary) return;
+    const key = `${agentId}:${payload}`;
+    if (sent.current === key) return;
+    sent.current = key;
+    void recordEvidenceBundle(agentId, data, threadId);
+  }, [agentId, threadId, payload]);
+}
 
 export const EvidenceBundleProps = z.object({
   title: z.string().describe("What was analysed, e.g. the app or binary"),
@@ -38,8 +95,20 @@ export function EvidenceBundle({
   caption,
   summary,
   files: given,
-}: Partial<z.infer<typeof EvidenceBundleProps>>) {
+  agentId,
+  threadId,
+}: Partial<z.infer<typeof EvidenceBundleProps>> & {
+  /** Injected by the gallery tool renderer so a live card archives under the Bot it was drawn for. */
+  agentId?: string;
+  threadId?: string;
+}) {
   const files = given ?? [];
+  useRecordEvidenceBundle(agentId, threadId, {
+    title,
+    caption,
+    summary,
+    files,
+  });
   return (
     <GalleryFrame caption={caption} title={title}>
       <p className="text-sm whitespace-pre-line">{summary}</p>

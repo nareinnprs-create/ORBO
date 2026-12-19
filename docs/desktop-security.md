@@ -31,8 +31,8 @@ fields, so this file holds the rationale that used to sit in a `"$comment"` key.
   silently widen anything.
 - `connect-src 'self' ws: wss:` — same-origin calls plus gateway WebSocket
   schemes. Today the setup window reaches the stack only through Tauri IPC
-  commands, so the ws entries guard the runtime hand-off path; narrow them when
-  wave 3 removes the CopilotKit runtime.
+  commands, so the ws entries guard the runtime hand-off path; narrow them once
+  no runtime needs them (the third-party runtime was removed in wave 3).
 
 ## Non-events on purpose
 

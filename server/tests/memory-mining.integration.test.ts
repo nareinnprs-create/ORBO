@@ -6,6 +6,10 @@ import type { AgentActor } from "../src/agents/profile-types";
 import { createChannelStore } from "../src/channels/routes";
 import type { ThreadTranscript } from "../src/channels/summary";
 import { createThreadIdentity } from "../src/channels/thread-identity";
+import {
+  createThreadRegistry,
+  createThreadRoutes,
+} from "../src/channels/thread-routes";
 import { createDatabase } from "../src/db/client";
 import {
   agents,
@@ -14,6 +18,7 @@ import {
   intelligenceChannelMappings,
   memoryMining,
   personalMemories,
+  threads,
   users,
   workItems,
 } from "../src/db/schema";
@@ -65,6 +70,7 @@ afterEach(async () => {
     await database.delete(channels).where(eq(channels.id, channelId));
   }
   for (const agentId of createdAgentIds.splice(0)) {
+    // threads.agent_id is a foreign key with ON DELETE CASCADE; deleting the Bot removes its rows.
     await database.delete(agents).where(eq(agents.id, agentId));
   }
   for (const userId of createdUserIds.splice(0)) {
@@ -473,5 +479,46 @@ describe("mining a claimed conversation", () => {
       .from(memoryMining)
       .where(eq(memoryMining.threadId, threadId));
     expect(cursor?.minedAt.getTime()).toBe(lastMessageAt?.getTime());
+  });
+});
+
+describe("a minted direct-chat thread", () => {
+  test("is recorded as a threads row with its owner and Bot, so the conversation is resolvable", async () => {
+    const owner = await createUser();
+    const agentId = await createAgent(owner);
+    const identity = createThreadIdentity("test-deployment");
+    const asOwner = async (
+      context: { set: (key: string, value: unknown) => void },
+      next: () => Promise<void>,
+    ) => {
+      context.set("actor", owner);
+      await next();
+    };
+    const routes = createThreadRoutes(
+      identity,
+      asOwner as never,
+      undefined,
+      createThreadRegistry(database),
+    );
+    const response = await routes.request("/mint", {
+      method: "POST",
+      body: JSON.stringify({ agentId, title: "Direct chat" }),
+      headers: { "content-type": "application/json" },
+    });
+    expect(response.status).toBe(200);
+    const { threadId } = (await response.json()) as { threadId: string };
+    const [row] = await database
+      .select()
+      .from(threads)
+      .where(eq(threads.threadId, threadId));
+    expect(row).toMatchObject({
+      threadId,
+      ownerUserId: owner.id,
+      agentId,
+      title: "Direct chat",
+      channelId: null,
+      source: "orbo",
+    });
+    await database.delete(threads).where(eq(threads.threadId, threadId));
   });
 });

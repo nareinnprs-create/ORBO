@@ -17,11 +17,17 @@ export function PageReviewCard({
   toolCallId,
   draft,
   onDecision,
+  decided = false,
 }: {
   threadId: string;
   toolCallId: string;
   draft: ReviewDraft;
   onDecision?: (result: { approved: boolean; deleted?: boolean }) => void;
+  /**
+   * Already decided somewhere else (a transcript re-render after the call completed): the card
+   * says so and offers no buttons, so a second click cannot ask for another decision.
+   */
+  decided?: boolean;
 }) {
   const [saved, setSaved] = useState<ReviewedPage | null>(null);
   const [deleted, setDeleted] = useState(false);
@@ -82,6 +88,8 @@ export function PageReviewCard({
           </span>
         ) : declined ? (
           <span className="text-muted-foreground text-xs">Declined</span>
+        ) : decided ? (
+          <span className="text-muted-foreground text-xs">Decided</span>
         ) : null}
       </header>
       <pre className="mt-3 max-h-64 overflow-y-auto whitespace-pre-wrap rounded-md bg-muted/50 p-3 text-sm">
@@ -101,7 +109,7 @@ export function PageReviewCard({
           >
             Open page
           </Button>
-        ) : declined || deleted ? null : (
+        ) : declined || deleted || decided ? null : (
           <>
             <Button size="sm" disabled={busy} onClick={() => void decide(true)}>
               {busy ? "Saving…" : "Approve & save"}

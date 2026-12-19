@@ -1,7 +1,11 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { RefusedCard } from "@/components/gallery/refused";
-import { useFrontendTool, useHumanInTheLoop } from "@/lib/client-runtime";
+import {
+  useCopilotChatConfiguration,
+  useFrontendTool,
+  useHumanInTheLoop,
+} from "@/lib/client-runtime";
 import {
   agentComponentsQueryOptions,
   announceGallery,
@@ -39,6 +43,7 @@ export function GalleryTools() {
   // See sandboxed-tools: the placeholder Bot is not fetchable, so the grant query waits for a
   // surface to declare a real one.
   const declared = useDeclaredBotId();
+  const threadId = useCopilotChatConfiguration()?.threadId;
   const { data: granted } = useQuery(agentComponentsQueryOptions(declared));
   const held = useMemo(
     () =>
@@ -58,10 +63,12 @@ export function GalleryTools() {
           <GrantedDecision held={held} key={spec.name} spec={spec} />
         ) : (
           <GrantedTool
+            agentId={declared}
             grantsFor={grantsFor}
             held={held}
             key={spec.name}
             spec={spec}
+            threadId={threadId}
           />
         ),
       )}
@@ -70,13 +77,17 @@ export function GalleryTools() {
 }
 
 function GrantedTool({
+  agentId,
   grantsFor,
   spec,
   held,
+  threadId,
 }: {
+  agentId: string | undefined;
   grantsFor: string;
   spec: GalleryComponent;
   held: Map<string, string>;
+  threadId: string | undefined;
 }) {
   const description = held.get(spec.name);
   const isHeld = description !== undefined;
@@ -127,9 +138,17 @@ function GrantedTool({
           />
         );
       }
-      return <Component {...(props.args ?? {})} />;
+      // The Bot and thread ride along so a component that archives what it drew (the REA evidence
+      // bundle) records under the Bot it was drawn for, not one guessed from the route.
+      return (
+        <Component
+          {...(props.args ?? {})}
+          agentId={agentId ?? grantsFor}
+          threadId={threadId}
+        />
+      );
     },
-    [Component, isHeld, refusals, spec.title],
+    [Component, agentId, grantsFor, isHeld, refusals, spec.title, threadId],
   );
 
   useFrontendTool({

@@ -6,4 +6,4 @@ ag-ui-crewai==0.1.2
 crewai==0.130.0
 # No litellm or mcp pin here: crewai pins litellm exactly itself (0.130.0 -> litellm 1.72.0),
 # so pinning it again desyncs and pip cannot resolve. Follow crewai's own constraint.
-uvicorn[standard]
+uvicorn[standard]==0.34.3

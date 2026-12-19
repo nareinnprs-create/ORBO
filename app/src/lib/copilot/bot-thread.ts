@@ -45,9 +45,14 @@ function remember(agentId: string, threadId: string): void {
   }
 }
 
-async function mint(): Promise<string | null> {
+async function mint(agentId: string): Promise<string | null> {
   try {
-    const response = await tryClient("/api/threads/mint", { method: "POST" });
+    // The Bot rides along so the server's `threads` row names it: page reviews check the Bot's
+    // Space access through that row, and the memory miner remembers facts for that Bot.
+    const response = await tryClient("/api/threads/mint", {
+      method: "POST",
+      body: { agentId },
+    });
     if (!response.ok) return null;
     const body = (await response.json()) as { threadId?: unknown };
     return typeof body.threadId === "string" ? body.threadId : null;
@@ -159,7 +164,7 @@ export function useBotThread(agentId: string): BotThread {
 
     const adoptFresh = () => {
       mintingRef.current = true;
-      void mint().then((minted) => {
+      void mint(agentId).then((minted) => {
         mintingRef.current = false;
         if (!current) return;
         // Falling back to one made here keeps the chat working when the deployment cannot be
@@ -204,7 +209,7 @@ export function useBotThread(agentId: string): BotThread {
   const startNew = useCallback(() => {
     if (mintingRef.current) return;
     mintingRef.current = true;
-    void mint().then((minted) => {
+    void mint(agentId).then((minted) => {
       mintingRef.current = false;
       if (!mountedRef.current) return;
       // Leaving the current thread alone here matters: a person pressing "New chat" should never

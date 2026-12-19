@@ -1,12 +1,13 @@
 import { IconBinary } from "@tabler/icons-react";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { Fragment } from "react";
+import { Fragment, useState } from "react";
 import { Badge } from "@/components/gallery/frame";
 import {
   PageEmpty,
   PageRows,
   PageSection,
 } from "@/components/layout/page-shell";
+import { Button } from "@/components/ui/button";
 import {
   Item,
   ItemActions,
@@ -20,7 +21,10 @@ import { ErrorState, LoadingState } from "@/components/ui/states";
 import { Switch } from "@/components/ui/switch";
 import type { AgentProfile } from "@/lib/agents/queries";
 import { currentUserQueryOptions } from "@/lib/auth/queries";
-import { evidenceBundlesQueryOptions } from "@/lib/components/queries";
+import {
+  evidenceBundleQueryOptions,
+  evidenceBundlesQueryOptions,
+} from "@/lib/components/queries";
 import { setPluginGrantMutationOptions } from "@/lib/plugins/mutations";
 import {
   type PluginTool,
@@ -200,8 +204,51 @@ export function ReaSections({ agent }: { agent: AgentProfile }) {
  * Written where the bundle is produced and listed per Bot and owner; a bundle drawn in a live
  * conversation still shows from its transcript.
  */
+/** One bundle's full record, read back by id under the same Bot and owner checks. */
+function EvidenceBundleDetail({
+  agentId,
+  id,
+}: {
+  agentId: string;
+  id: string;
+}) {
+  const bundle = useQuery(evidenceBundleQueryOptions(agentId, id));
+  if (bundle.isPending)
+    return <LoadingState label="Reading the evidence bundle…" />;
+  if (bundle.error || !bundle.data) {
+    return <ErrorState>This evidence bundle could not be loaded.</ErrorState>;
+  }
+  const detail = bundle.data;
+  return (
+    <div className="space-y-2 text-sm">
+      {detail.caption ? (
+        <p className="text-muted-foreground text-xs">{detail.caption}</p>
+      ) : null}
+      <p className="whitespace-pre-line">{detail.summary}</p>
+      {detail.files.length > 0 ? (
+        <ul className="space-y-1">
+          {detail.files.map((file) => (
+            <li className="font-mono text-xs" key={file.name}>
+              {file.name}
+              {file.size ? (
+                <span className="text-muted-foreground"> · {file.size}</span>
+              ) : null}
+              {file.note ? (
+                <span className="block font-sans text-muted-foreground">
+                  {file.note}
+                </span>
+              ) : null}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </div>
+  );
+}
+
 export function EvidenceBundlesSection({ agentId }: { agentId: string }) {
   const bundles = useQuery(evidenceBundlesQueryOptions(agentId));
+  const [openId, setOpenId] = useState<string | null>(null);
   return (
     <PageSection
       title="Evidence bundles"
@@ -232,11 +279,26 @@ export function EvidenceBundlesSection({ agentId }: { agentId: string }) {
                       {bundle.files.map((file) => file.name).join(" · ")}
                     </p>
                   ) : null}
+                  {openId === bundle.id ? (
+                    <div className="mt-2">
+                      <EvidenceBundleDetail agentId={agentId} id={bundle.id} />
+                    </div>
+                  ) : null}
                 </ItemContent>
                 <ItemActions>
                   <span className="text-muted-foreground text-xs">
                     {new Date(bundle.createdAt).toLocaleDateString()}
                   </span>
+                  <Button
+                    aria-expanded={openId === bundle.id}
+                    onClick={() =>
+                      setOpenId(openId === bundle.id ? null : bundle.id)
+                    }
+                    size="sm"
+                    variant="outline"
+                  >
+                    {openId === bundle.id ? "Hide" : "Details"}
+                  </Button>
                 </ItemActions>
               </Item>
             </Fragment>

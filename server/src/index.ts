@@ -52,7 +52,7 @@ import {
   createWakeUpStore,
   wakeUpTools,
 } from "./agents/wake-up";
-import { createApp } from "./app";
+import { createApp, type DeploymentToolCaller } from "./app";
 import { createApprovedActionExecutor } from "./approvals/execute";
 import {
   PERSON_QUESTION_WAITING,
@@ -3107,8 +3107,6 @@ const app = createApp(
   // The same store the boot row uses, so a Bot's own refusal lands in the trail beside its actions.
   bootAuditStore,
   componentStore,
-  // Evidence bundles Bots produced (`showEvidenceBundle`), listed per Bot and owner.
-  evidenceBundleStore,
   // MCP servers and packaged skills. Judged by the same policy the computer actions are, read
   // fresh on every call for the same reason: a rule added a moment ago applies to the next call.
   pluginStore,
@@ -3142,7 +3140,7 @@ const app = createApp(
   // desktop worker must authenticate with a fresh token for this run.
   hostAccessBroker,
   process.env.ORBO_DESKTOP_HOST_TOKEN,
-  async (input) => {
+  async (input: Parameters<DeploymentToolCaller>[0]) => {
     const proactiveRefusal = await guardProactiveCallback(
       input,
       proactiveReadOnlyRefs,
@@ -3222,9 +3220,9 @@ const app = createApp(
         store: deliveryStore,
         router: deliveryRouter,
         scopeFor: deliveryScopeFor,
-        listConversations: async (owner, cursor) =>
+        listConversations: async (owner: string, cursor?: string) =>
           channelStore.list(await actorFor(owner), { cursor, limit: 100 }),
-        history: (scope) =>
+        history: (scope: { threadId: string; ownerUserId: string }) =>
           routineIntelligence.getThreadMessages({
             threadId: scope.threadId,
             userId: scope.ownerUserId,
@@ -3319,8 +3317,11 @@ const app = createApp(
     },
   },
   // Wave 4 governance: roster, policy acceptance, DSR records, usage metering and model prices.
+  // `undefined` stands for the optional `healthDatabase` slot ahead of it.
   undefined,
   createGovernanceStore(database),
+  // Evidence bundles Bots produced, appended last to match createApp's positional order.
+  evidenceBundleStore,
 );
 
 /**

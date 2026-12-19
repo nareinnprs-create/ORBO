@@ -5,4 +5,4 @@ litellm==1.106.0
 mcp==2.3.0  # litellm 1.106.0 lazily imports its MCP handler; the mcp extra is not pulled in by the base pin.
 fastapi==0.144.0
 python-multipart
-uvicorn[standard]
+uvicorn[standard]==0.34.3

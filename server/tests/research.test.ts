@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { Hono } from "hono";
+import type { AppVariables } from "../src/auth/guards";
 import type { WorkItem, WorkQueue } from "../src/work/queue";
 import {
   configured,
@@ -14,6 +16,10 @@ import {
   selectParallelConnector,
   sourcesFromResult,
 } from "../src/work/research";
+import {
+  createResearchRoutes,
+  receiptDetail,
+} from "../src/work/research-routes";
 import {
   offerResearch,
   researchPayload,
@@ -109,6 +115,10 @@ function memoryLedger(
         [...receipts.values()].find((receipt) => receipt.runId === runId) ??
         null
       );
+    },
+    async setReceiptDetail(receiptId, detail) {
+      const receipt = receipts.get(receiptId);
+      if (receipt) receipts.set(receiptId, { ...receipt, detail });
     },
     async counts() {
       return { tasks: tasks.size, runs: runs.size, receipts: receipts.size };
@@ -868,5 +878,179 @@ describe("research producer and queue runner", () => {
     expect(source).toContain("const researchSweep = startResearchSweep({");
     expect(source).toContain('owner: workOwner("research")');
     expect(source).toContain("researchSweep.stop();");
+  });
+});
+
+describe("GET /api/research route", () => {
+  const actor = { id: "actor-1", email: "actor@example.test", role: "user" };
+  const asActor =
+    (who: typeof actor) =>
+    async (
+      context: { set: (key: string, value: unknown) => void },
+      next: () => Promise<void>,
+    ) => {
+      context.set("actor", who);
+      await next();
+    };
+  const row = (
+    overrides: Partial<{
+      id: string;
+      key: string;
+      producerKind:
+        | "routine"
+        | "proactive"
+        | "finance"
+        | "monitor"
+        | "research";
+      producerId: string;
+      scheduledFor: Date;
+      status: "open" | "running" | "succeeded" | "failed";
+      createdAt: Date;
+    }> = {},
+  ) => ({
+    id: "task_1",
+    key: "research:actor-1:run-1",
+    producerKind: "research" as const,
+    producerId: "research-pipeline",
+    scheduledFor: new Date("2026-12-19T00:00:00.000Z"),
+    status: "succeeded" as const,
+    createdAt: new Date("2026-12-19T00:00:00.000Z"),
+    ...overrides,
+  });
+
+  function appWith(options: {
+    rows?: ReturnType<typeof row>[];
+    ledger?: TaskLedger;
+  }) {
+    const { queue } = memoryQueue();
+    const { transport } = stubTransport();
+    const app = new Hono<{ Variables: AppVariables }>();
+    app.route(
+      "/api/research",
+      createResearchRoutes(
+        {
+          ledger: options.ledger ?? memoryLedger().ledger,
+          queue,
+          canUseBot: async () => true,
+          transport,
+          taskSource: {
+            listResearchTasks: async () => options.rows ?? [],
+          },
+        },
+        asActor(actor) as never,
+      ),
+    );
+    return { app };
+  }
+
+  test("answers an empty list when the deployment has no task source", async () => {
+    const { queue } = memoryQueue();
+    const { transport } = stubTransport();
+    const app = new Hono<{ Variables: AppVariables }>();
+    app.route(
+      "/api/research",
+      createResearchRoutes(
+        {
+          ledger: memoryLedger().ledger,
+          queue,
+          canUseBot: async () => true,
+          transport,
+        },
+        asActor(actor) as never,
+      ),
+    );
+    const response = await app.request("/api/research");
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ runs: [] });
+  });
+
+  test("lists only this actor's research tasks, newest first as the source returns them", async () => {
+    const { app } = appWith({
+      rows: [
+        row({ id: "task_2", key: "research:actor-1:run-2" }),
+        // A source that leaks another actor's row or another producer kind is filtered here too.
+        row({ id: "task_3", key: "research:actor-2:run-3" }),
+        row({
+          id: "task_4",
+          key: "research:actor-1:run-4",
+          producerKind: "routine",
+        }),
+      ],
+    });
+    const response = await app.request("/api/research");
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as {
+      runs: { task: { id: string; key: string } }[];
+    };
+    expect(body.runs.map((entry) => entry.task.id)).toEqual(["task_2"]);
+    expect(body.runs[0]?.task.key).toBe("research:actor-1:run-2");
+  });
+
+  test("shapes a stored brief and a failed run's error", async () => {
+    const { ledger } = memoryLedger();
+    // One succeeded task with a brief receipt, one failed task with an error and no brief.
+    const ok = await ledger.offer({
+      key: "research:actor-1:ok",
+      producer: { kind: "research", id: "research-pipeline" },
+      scheduledFor: new Date("2026-12-19T00:00:00.000Z"),
+    });
+    const okRun = await ledger.startRun(ok.task.id);
+    await ledger.finishRun(okRun.id, "succeeded");
+    const okReceipt = await ledger.recordReceipt(okRun.id, {
+      title: "Research brief ready",
+      detail: "Read 1 source(s).",
+    });
+    await ledger.setReceiptDetail?.(
+      okReceipt.id,
+      receiptDetail({
+        sample: false,
+        text: "The brief.",
+        sources: [{ title: "A", url: "https://a.example/1", excerpt: "x" }],
+        limitations: ["partial coverage"],
+      }),
+    );
+    const bad = await ledger.offer({
+      key: "research:actor-1:bad",
+      producer: { kind: "research", id: "research-pipeline" },
+      scheduledFor: new Date("2026-12-19T00:00:00.000Z"),
+    });
+    const badRun = await ledger.startRun(bad.task.id);
+    await ledger.finishRun(badRun.id, "failed", "Parallel could not complete.");
+    await ledger.recordReceipt(badRun.id, {
+      title: "Research failed",
+      detail: "The research request failed: Parallel could not complete.",
+    });
+    const { app } = appWith({
+      ledger,
+      rows: [
+        row({ id: ok.task.id, key: ok.task.key }),
+        row({ id: bad.task.id, key: bad.task.key, status: "failed" }),
+      ],
+    });
+    const response = await app.request("/api/research");
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as {
+      runs: {
+        task: { id: string };
+        run: { status: string } | null;
+        receipt: { id: string } | null;
+        brief?: { text: string; sample: boolean; limitations: string[] };
+        error?: string;
+      }[];
+    };
+    const byId = new Map(body.runs.map((entry) => [entry.task.id, entry]));
+    const okEntry = byId.get(ok.task.id);
+    expect(okEntry?.brief).toEqual({
+      text: "The brief.",
+      sample: false,
+      sources: [{ title: "A", url: "https://a.example/1", excerpt: "x" }],
+      limitations: ["partial coverage"],
+    });
+    expect(okEntry?.error).toBeUndefined();
+    const badEntry = byId.get(bad.task.id);
+    expect(badEntry?.run?.status).toBe("failed");
+    expect(badEntry?.error).toBe("Parallel could not complete.");
+    // A plain-text failure receipt is not a brief.
+    expect(badEntry?.brief).toBeUndefined();
   });
 });

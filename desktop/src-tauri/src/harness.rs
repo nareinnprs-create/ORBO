@@ -145,7 +145,7 @@ fn byo_remote_ag_ui_url(value: &str) -> Result<String, String> {
 /// It reads as a harness like any other because the difference ends at the transport: a Mastra Bot
 /// arrives as the same `AbstractAgent` and is governed by the same wrapper as an AG-UI one. What
 /// this list still refuses is writing that translation by hand, which is what mounting
-/// `registerCopilotKit` in the harness amounted to: that route serves the agent-runtime
+/// the agent-runtime protocol route in the harness amounted to: that route serves that
 /// protocol, not AG-UI, and a run reached it and came back asking for a `method` field.
 pub fn catalogue() -> Vec<Harness> {
     // Marks are vendored under the row's own id, so a row finds its own without a second mapping.

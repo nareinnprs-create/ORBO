@@ -60,7 +60,11 @@ import type { ChannelEventHub } from "./channels/events";
 import { createGroupRoutes, type GroupConversations } from "./channels/group";
 import { type ChannelStore, createChannelRoutes } from "./channels/routes";
 import type { ThreadIdentity } from "./channels/thread-identity";
-import { createThreadRoutes } from "./channels/thread-routes";
+import {
+  bestEffortThreadRegistry,
+  createThreadRegistry,
+  createThreadRoutes,
+} from "./channels/thread-routes";
 import { createThreadReader } from "./channels/thread-status";
 import {
   createEvidenceBundleRoutes,
@@ -375,7 +379,6 @@ export function createApp(
    *
    * Absent leaves the list route unmounted; bundles are still drawn in their conversation.
    */
-  evidenceBundleStore?: EvidenceBundleStore,
   /**
    * The MCP servers and packaged skills this deployment has, and which Bots hold them.
    *
@@ -586,6 +589,7 @@ export function createApp(
    * policy-acceptance endpoints answering 503 rather than pretending there is nothing there.
    */
   governanceStore?: GovernanceStore,
+  evidenceBundleStore?: EvidenceBundleStore,
 ) {
   const app = new Hono<{ Variables: AppVariables }>();
   mountDesktopConnectionFailure(app, desktopHostToken);
@@ -2214,6 +2218,11 @@ export function createApp(
         createThreadReader(
           createIntelligenceClient(config.runtime.intelligence),
         ),
+        // Every minted direct-chat thread gets its `threads` row, so page reviews, `pageForThread`
+        // and memory mining can resolve the conversation later. Absent only without a database.
+        attachmentDatabase
+          ? bestEffortThreadRegistry(createThreadRegistry(attachmentDatabase))
+          : undefined,
       ),
     );
   }

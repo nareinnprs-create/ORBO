@@ -39,7 +39,7 @@ and granted them. Nothing is sold. There is no advertising.
 | Composio broker (`https://backend.composio.dev`) — Gmail, Calendar, Slack and hundreds of other apps | Tool arguments and results for the connected app, plus the ORBO user id so one person's connections are never reachable from another's. Connected under the deployment's single `COMPOSIO_API_KEY`. There is no first-party Gmail/Calendar connector: mail and calendar access happens only through this broker, only after the person connects their account. | Only when the operator sets `COMPOSIO_API_KEY` and a person connects an app | `server/src/plugins/composio.ts`, `server/src/plugins/composio-adapter.ts`, `server/src/config.ts` |
 | Sign-in identity providers (Google, Microsoft Entra, Okta — whichever the operator configures) | OAuth sign-in exchange: identity claims (email/profile) used to identify the person. This is sign-in only; Drive/Notion data access uses the separate per-connector grants above. | Every sign-in | `server/src/auth/index.ts`, `server/src/config.ts` (`authConfig`) |
 | Operator's SIEM / OpenTelemetry collector (only if configured) | Redacted audit rows as OTLP log records (commands scrubbed, secrets redacted) | Only when the operator sets an `OTEL_EXPORTER_OTLP_*` endpoint | `server/src/telemetry/otel.ts` |
-| Desktop telemetry (desktop builds only) | Closed-enum setup events (`oss.desktop.*`), install UUID, distribution/platform/arch/engine/version metadata. No prompts, answers, credentials, file names, paths, hostnames, emails, model names, or URLs. Opt out with `COPILOTKIT_TELEMETRY_DISABLED=true` or `DO_NOT_TRACK=1`. | Desktop app setup and activation | `desktop/TELEMETRY.md`, `server/src/desktop-telemetry.ts` |
+| Desktop telemetry (desktop builds only) | Closed-enum setup events (`oss.desktop.*`), install UUID, distribution/platform/arch/engine/version metadata. No prompts, answers, credentials, file names, paths, hostnames, emails, model names, or URLs. Opt out with `ORBO_TELEMETRY_DISABLED=true` or `DO_NOT_TRACK=1` (legacy `COPILOTKIT_TELEMETRY_DISABLED` honoured in debug builds only). | Desktop app setup and activation | `desktop/TELEMETRY.md`, `server/src/desktop-telemetry.ts` |
 | Model/computer harness endpoints the operator registers | Prompts and tool callbacks sent to the registered AG-UI endpoint | Bot turns routed to that endpoint | `server/src/config.ts` (`managedAgentConfig`) |
 
 ## 3. Telemetry and analytics: what is on and off by default
@@ -51,21 +51,23 @@ and granted them. Nothing is sold. There is no advertising.
   `allowTracking: false` and `disableVersionCheck: true`, so no
   `SDK_INITIALIZED` metric reaches `telemetry.composio.dev` and no npm
   version check runs at boot (`server/src/plugins/composio-adapter.ts`).
-- CopilotKit runtime telemetry carries only `accessibility_title` and
+- Server-side runtime telemetry carries only `accessibility_title` and
   closed desktop-distribution properties on events the runtime already
   emits (`server/src/copilot.ts`, `server/src/desktop-telemetry.ts`).
-- Desktop-app telemetry is **on** by default and discloses itself at
-  Welcome; it is closed-schema (enum events and metadata only) and opts
-  out via `COPILOTKIT_TELEMETRY_DISABLED=true` or `DO_NOT_TRACK=1`
-  (either value `true` or `1`; quit and relaunch after changing the
-  environment; opting out removes pending desktop events and prevents
-  recording or replay) (`desktop/TELEMETRY.md`).
+- Desktop-app telemetry is **off** by default and discloses itself at
+  Welcome when enabled; it is closed-schema (enum events and metadata only)
+  and is enabled via `ORBO_TELEMETRY_ENABLED=true` or by naming
+  `ORBO_TELEMETRY_URL`, and opts out via `ORBO_TELEMETRY_DISABLED=true` or
+  `DO_NOT_TRACK=1` (either value `true` or `1`; quit and relaunch after
+  changing the environment; opting out removes pending desktop events and
+  prevents recording or replay) (`desktop/TELEMETRY.md`). Legacy
+  `COPILOTKIT_TELEMETRY_*` names are honoured in debug builds only.
   Current truth (interim default — confirm with counsel; no behavior
-  change): the desktop emitter is constructed with `enabled: true` and
-  `endpoint` taken from the `COPILOTKIT_TELEMETRY_URL` environment
-  variable or `None` (`desktop/src-tauri/src/desktop_telemetry.rs`); with
-  no endpoint set, events queue locally (at most 256, oldest dropped on
-  overflow) and no delivery is attempted (`desktop/src-tauri/src/telemetry.rs`).
+  change): the desktop emitter is constructed with `enabled` true only
+  when `ORBO_TELEMETRY_ENABLED` is set or `ORBO_TELEMETRY_URL` is non-empty
+  (`desktop/src-tauri/src/desktop_telemetry.rs`); with no endpoint set,
+  events queue locally (at most 256, oldest dropped on overflow) and no
+  delivery is attempted (`desktop/src-tauri/src/telemetry.rs`).
   <!-- OWNER: Decide whether desktop telemetry stays opt-out or becomes opt-in for customer builds, and name the telemetry endpoint/processor for the published notice; delete this comment and the confirm marker once decided. -->
   `[OWNER TO CONFIRM: whether desktop telemetry stays opt-out or becomes opt-in for customer builds, and the telemetry endpoint/processor named in the published notice]`.
 

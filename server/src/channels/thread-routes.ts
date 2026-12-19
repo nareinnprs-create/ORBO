@@ -1,6 +1,8 @@
 import type { MiddlewareHandler } from "hono";
 import { Hono } from "hono";
 import type { AppVariables } from "../auth/guards";
+import type { Database } from "../db/client";
+import { threads } from "../db/schema";
 import type { ThreadIdentity } from "./thread-identity";
 
 /**
@@ -40,6 +42,67 @@ export type ThreadReader = (
 const PLAUSIBLE_THREAD_ID =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/**
+ * Where a minted direct-chat thread is remembered.
+ *
+ * `threads` is the conversation identity row (`db/schema/threads.ts`): `page_reviews` and `pages`
+ * reference it, `pageForThread` joins it for owner scope, and memory mining offers what it holds.
+ * Absent (a deployment without a database, or a test of the id alone) the mint still answers a
+ * well-formed id; the row is what makes the conversation resolvable later, so production passes
+ * the store.
+ */
+export type ThreadRegistry = {
+  /** Record the conversation the minted id names; the Bot and title are optional facts about it. */
+  register(input: {
+    threadId: string;
+    ownerUserId: string;
+    agentId?: string | null;
+    title?: string;
+    source?: string;
+  }): Promise<void>;
+};
+
+export function createThreadRegistry(database: Database): ThreadRegistry {
+  return {
+    async register(input) {
+      await database
+        .insert(threads)
+        .values({
+          threadId: input.threadId,
+          ownerUserId: input.ownerUserId,
+          agentId: input.agentId ?? null,
+          title: input.title?.trim() || "New conversation",
+          source: input.source ?? "orbo",
+        })
+        .onConflictDoNothing();
+    },
+  };
+}
+
+/**
+ * The same registration, best-effort, for a caller that has a database to write to but whose
+ * mint must keep working without it: a failed row is logged and the id is still answered. Used by
+ * the composition root so a direct chat never stops opening because the identity table is down.
+ */
+export function bestEffortThreadRegistry(
+  registry: ThreadRegistry,
+): ThreadRegistry {
+  return {
+    async register(input) {
+      try {
+        await registry.register(input);
+      } catch (error) {
+        console.error(
+          JSON.stringify({
+            type: "thread-mint-register-failed",
+            error: error instanceof Error ? error.message : String(error),
+          }),
+        );
+      }
+    },
+  };
+}
+
 export function createThreadRoutes(
   identity: ThreadIdentity,
   requireUser: MiddlewareHandler<{ Variables: AppVariables }>,
@@ -50,12 +113,41 @@ export function createThreadRoutes(
    * `POST /mint` needs no reader and is unaffected either way.
    */
   readThread?: ThreadReader,
+  /** Absent only where there is no database: `POST /mint` then answers an id with no row behind it. */
+  registry?: ThreadRegistry,
 ) {
   const routes = new Hono<{ Variables: AppVariables }>();
 
-  routes.post("/mint", requireUser, (context) =>
-    context.json({ threadId: identity.mint() }),
-  );
+  routes.post("/mint", requireUser, async (context) => {
+    const threadId = identity.mint();
+    if (registry) {
+      /*
+       * The Bot and title may ride the request so the row says which conversation this is; the
+       * owner never does — it is the session's actor, the same rule every Bot-scoped route keeps.
+       * A Bot the caller names is a fact for the list, not a grant: the thread stays the caller's,
+       * and every read of it is scoped by `owner_user_id`.
+       */
+      const body = (await context.req.json().catch(() => null)) as {
+        agentId?: unknown;
+        title?: unknown;
+      } | null;
+      const agentId =
+        typeof body?.agentId === "string" && body.agentId.trim()
+          ? body.agentId.trim().slice(0, 200)
+          : null;
+      const title =
+        typeof body?.title === "string" && body.title.trim()
+          ? body.title.trim().slice(0, 200)
+          : undefined;
+      await registry.register({
+        threadId,
+        ownerUserId: context.var.actor.id,
+        agentId,
+        ...(title ? { title } : {}),
+      });
+    }
+    return context.json({ threadId });
+  });
 
   if (readThread) {
     /*

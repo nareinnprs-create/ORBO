@@ -1,7 +1,11 @@
-import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, expect, spyOn, test } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { cleanup, render } from "@testing-library/react";
-import { EvidenceBundle, VersionDiff } from "@/components/gallery/rea";
+import {
+  EvidenceBundle,
+  recordEvidenceBundle,
+  VersionDiff,
+} from "@/components/gallery/rea";
 import { settleReactWork } from "./settle-react-work";
 
 /** The two REA gallery components draw what a Bot hands them: a bundle's files, a diff's colours. */
@@ -11,6 +15,108 @@ afterEach(cleanup);
 afterAll(async () => {
   await settleReactWork();
   GlobalRegistrator.unregister();
+});
+
+test("a live evidence bundle is archived for the Bot it was drawn for", async () => {
+  const calls: { url: string; init?: RequestInit }[] = [];
+  const fetchSpy = spyOn(globalThis, "fetch").mockImplementation((async (
+    input: RequestInfo | URL,
+    init?: RequestInit,
+  ) => {
+    calls.push({ url: String(input), init });
+    return new Response(JSON.stringify({ bundle: { id: "b1" } }), {
+      status: 201,
+    });
+  }) as typeof fetch);
+  try {
+    const view = render(
+      <EvidenceBundle
+        agentId="bot-1"
+        caption="Decompiled with REA"
+        files={[{ name: "classes.dex", size: "24.1 MB" }]}
+        summary="Token in shared_prefs."
+        threadId="thread-9"
+        title="Telegram Android"
+      />,
+    );
+    await settleReactWork();
+    expect(view.getByText("Token in shared_prefs.")).toBeTruthy();
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.url).toBe("/api/evidence-bundles");
+    expect(calls[0]?.init?.method).toBe("POST");
+    expect(calls[0]?.init?.credentials).toBe("include");
+    expect(JSON.parse(String(calls[0]?.init?.body))).toEqual({
+      botId: "bot-1",
+      threadId: "thread-9",
+      title: "Telegram Android",
+      caption: "Decompiled with REA",
+      summary: "Token in shared_prefs.",
+      files: [{ name: "classes.dex", size: "24.1 MB" }],
+    });
+  } finally {
+    fetchSpy.mockRestore();
+  }
+});
+
+test("a preview or a test without a Bot records nothing, and a failed archive never hides the card", async () => {
+  const calls: string[] = [];
+  const fetchSpy = spyOn(globalThis, "fetch").mockImplementation((async (
+    input: RequestInfo | URL,
+  ) => {
+    calls.push(String(input));
+    throw new Error("offline");
+  }) as unknown as typeof fetch);
+  try {
+    const preview = render(
+      <EvidenceBundle summary="Preview only." title="Preview" />,
+    );
+    await settleReactWork();
+    expect(preview.getByText("Preview only.")).toBeTruthy();
+    expect(calls).toHaveLength(0);
+
+    const view = render(
+      <EvidenceBundle
+        agentId="bot-1"
+        summary="Still on screen."
+        title="Live"
+      />,
+    );
+    await settleReactWork();
+    expect(calls).toEqual(["/api/evidence-bundles"]);
+    expect(view.getByText("Still on screen.")).toBeTruthy();
+  } finally {
+    fetchSpy.mockRestore();
+  }
+});
+
+test("recordEvidenceBundle posts once per call and skips an incomplete bundle", async () => {
+  const bodies: unknown[] = [];
+  const fetchSpy = spyOn(globalThis, "fetch").mockImplementation((async (
+    _input: RequestInfo | URL,
+    init?: RequestInit,
+  ) => {
+    bodies.push(JSON.parse(String(init?.body)));
+    return new Response(null, { status: 201 });
+  }) as typeof fetch);
+  try {
+    await recordEvidenceBundle(undefined, { title: "x", summary: "y" });
+    await recordEvidenceBundle("bot-1", { title: "x" });
+    expect(bodies).toHaveLength(0);
+    await recordEvidenceBundle("bot-1", {
+      title: "Telegram Android",
+      summary: "Token in shared_prefs.",
+    });
+    expect(bodies).toEqual([
+      {
+        botId: "bot-1",
+        title: "Telegram Android",
+        summary: "Token in shared_prefs.",
+        files: [],
+      },
+    ]);
+  } finally {
+    fetchSpy.mockRestore();
+  }
 });
 
 test("an evidence bundle shows its findings and lists its files", () => {

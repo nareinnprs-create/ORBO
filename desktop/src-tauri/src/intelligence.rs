@@ -1,8 +1,8 @@
 //! Signing in to CopilotKit Intelligence, so nobody is sent to a terminal for a key.
 //!
 //! THE LAST DEVELOPER-SHAPED ASK IN SETUP. Before this, the final screen wanted an "Intelligence
-//! project key", and the only way to produce one was `npx copilotkit login` followed by
-//! `copilotkit project select`. That is two commands, a terminal and a package manager, for
+//! project key", and the only way to produce one was the Intelligence CLI's login followed by
+//! its project select. That is two commands, a terminal and a package manager, for
 //! somebody whose entire relationship with this product is a window their IT department sent them.
 //! The audience rule says any step that amounts to "go and get something and come back" is a
 //! defect, and that was the largest one left.

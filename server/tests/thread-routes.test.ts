@@ -3,8 +3,12 @@ import type { MiddlewareHandler } from "hono";
 import { Hono } from "hono";
 import type { AppVariables } from "../src/auth/guards";
 import { createThreadIdentity } from "../src/channels/thread-identity";
-import type { ThreadReader } from "../src/channels/thread-routes";
-import { createThreadRoutes } from "../src/channels/thread-routes";
+import {
+  bestEffortThreadRegistry,
+  createThreadRoutes,
+  type ThreadReader,
+  type ThreadRegistry,
+} from "../src/channels/thread-routes";
 
 /**
  * Handing out a thread id for a conversation with no channel.
@@ -23,11 +27,23 @@ const asSignedIn: MiddlewareHandler<{ Variables: AppVariables }> = async (
   return next();
 };
 
-function app(reader?: ThreadReader) {
+function app(reader?: ThreadReader, registry?: ThreadRegistry) {
   return new Hono().route(
     "/threads",
-    createThreadRoutes(identity, asSignedIn, reader),
+    createThreadRoutes(identity, asSignedIn, reader, registry),
   );
+}
+
+function memoryRegistry(): ThreadRegistry & {
+  rows: Parameters<ThreadRegistry["register"]>[0][];
+} {
+  const rows: Parameters<ThreadRegistry["register"]>[0][] = [];
+  return {
+    rows,
+    async register(input) {
+      rows.push(input);
+    },
+  };
 }
 
 async function mint() {
@@ -47,6 +63,62 @@ describe("minting a thread", () => {
     const first = await mint();
     const second = await mint();
     expect(first.threadId).not.toBe(second.threadId);
+  });
+
+  test("records the minted thread for the session owner, never an owner in the body", async () => {
+    const registry = memoryRegistry();
+    const response = await app(undefined, registry).request(
+      "http://orbo.local/threads/mint",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          ownerUserId: "someone-else",
+          agentId: "bot-1",
+          title: "  My chat  ",
+        }),
+        headers: { "content-type": "application/json" },
+      },
+    );
+    expect(response.status).toBe(200);
+    const { threadId } = (await response.json()) as { threadId: string };
+    expect(registry.rows).toEqual([
+      {
+        threadId,
+        ownerUserId: "u1",
+        agentId: "bot-1",
+        title: "My chat",
+      },
+    ]);
+  });
+
+  test("a mint with no body still records the thread for the session owner", async () => {
+    const registry = memoryRegistry();
+    const response = await app(undefined, registry).request(
+      "http://orbo.local/threads/mint",
+      { method: "POST" },
+    );
+    expect(response.status).toBe(200);
+    const { threadId } = (await response.json()) as { threadId: string };
+    expect(registry.rows).toEqual([
+      { threadId, ownerUserId: "u1", agentId: null },
+    ]);
+  });
+
+  test("a registry fault is logged and the mint still answers an id", async () => {
+    // A direct chat must keep opening when the identity table is down: the row is how the thread
+    // becomes resolvable later, not a condition on handing out the id now.
+    const failing: ThreadRegistry = {
+      async register() {
+        throw new Error("database unavailable");
+      },
+    };
+    const response = await app(
+      undefined,
+      bestEffortThreadRegistry(failing),
+    ).request("http://orbo.local/threads/mint", { method: "POST" });
+    expect(response.status).toBe(200);
+    const { threadId } = (await response.json()) as { threadId: string };
+    expect(identity.owns(threadId)).toBe(true);
   });
 
   test("does not answer a caller with no session", async () => {

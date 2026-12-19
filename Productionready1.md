@@ -68,13 +68,13 @@ Legend: [ ] todo · [~] in progress · [x] done · [!] blocked/deferred (reason)
 
 ## Final
 - [x] F.1 Full typecheck (server/app/worker/supervisor/desktop) + lint + format — **all 8 gates exit 0**
-- [x] F.2 Full test suite — server 4587/14fail(9 flake+5 env, all solo-classified) · app 1220/0 · computer 382/12(Windows class) · worker+supervisor 68/0 · compose 19/0 · root green (workspace 36/0, symlink fixed) · mastra 38/0 · floors met (329/183/8/5); **coverage tripwire fails (pre-existing): gateway.ts 92.61% < 95%**
+- [x] F.2 Full test suite — server 4587/14fail(9 flake+5 env, all solo-classified) · app 1220/0 · computer 382/12(Windows class) · worker+supervisor 68/0 · compose 19/0 · root green (workspace 36/0, symlink fixed) · mastra 38/0 · floors met (329/183/8/5); **coverage tripwire fails (pre-existing): gateway.ts 92.61% < 95%** *(historical 2026-10-30; superseded 2026-12-19: gateway 99.51%, tripwire green — see log)*
 - [x] F.3 Compose config + token guards + `docker build --check` 5/5 (real image build cut per approval)
 - [x] F.4 Full report — below
 
 ---
 
-## FULL REPORT — 2026-10-30
+## FULL REPORT — 2026-10-30 *(historical snapshot; later state in the 2026-12-19 log entries)*
 
 ### Verdict
 **Loopback development deployment: GO.**
@@ -94,7 +94,7 @@ Legend: [ ] todo · [~] in progress · [x] done · [!] blocked/deferred (reason)
 - Static: tsc ×5 = 0 · lint 0 · biome check 0 · format 0
 - Tests: server 4587 pass / 14 fail → **9 flake (pass solo) + 5 env (Windows/openssl/loopback)** · app 1220/0 · computer 382/12 (Windows process class) · worker+supervisor 68/0 · compose 19/0 · root+mastra green · CI floors met (329/183/8/5 files)
 - Compose: config validates, token guards fire, `docker build --check` 5/5
-- Known: coverage tripwire fails **pre-existing** (gateway.ts 92.61%<95% → `test:ci` exit 1 on any machine); flake band driven by local Postgres loopback at 868ms (co-tenant containers)
+- Known: coverage tripwire fails **pre-existing** (gateway.ts 92.61%<95% → `test:ci` exit 1 on any machine) *(historical; fixed 2026-12-19)*; flake band driven by local Postgres loopback at 868ms (co-tenant containers)
 
 ### Production NO-GO conditions (flip all 5)
 1. `bun run test:ci` exits 0 on Linux CI (tripwire + real bash/signal semantics)
