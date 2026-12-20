@@ -47,7 +47,7 @@ export type SentAttachment = {
   attachmentId: string;
   url: string;
   filename?: string;
-  modality: "image" | "document";
+  modality: "image" | "video" | "document";
 };
 
 /**
@@ -259,11 +259,16 @@ function readUrlSource(part: { type: string }): {
 export function attachmentModality(
   declaredType: string,
   mimeType?: string,
-): "image" | "document" {
+): "image" | "video" | "document" {
   if (mimeType === undefined) {
-    return declaredType === "image" ? "image" : "document";
+    if (declaredType === "image") return "image";
+    if (declaredType === "video") return "video";
+    return "document";
   }
-  return classifyAttachment(mimeType) === "image" ? "image" : "document";
+  const kind = classifyAttachment(mimeType);
+  if (kind === "image") return "image";
+  if (kind === "video") return "video";
+  return "document";
 }
 
 /**

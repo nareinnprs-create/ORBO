@@ -97,6 +97,11 @@ const GROUPS: {
         icon: IconCode,
         linkOptions: { to: "/admin/playground" },
       },
+      {
+        title: "Model routing",
+        icon: IconCode,
+        linkOptions: { to: "/admin/model-routes" },
+      },
     ],
   },
   {

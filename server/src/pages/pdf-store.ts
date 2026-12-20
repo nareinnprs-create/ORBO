@@ -33,6 +33,8 @@ export type ArtifactRecord = {
   fields: PdfFieldValue[];
   source: string;
   parentId: string | null;
+  /** G19: the channel attachment this PDF arrived in by email, when it did. */
+  sourceAttachmentId: string | null;
   createdAt: Date;
 };
 
@@ -53,6 +55,17 @@ export type PdfStore = {
     name: string,
     bytes: Uint8Array,
   ) => Promise<ArtifactRecord>;
+  /**
+   * G19: adopt a channel attachment an email carried in as a Space PDF. Same validation
+   * as upload; `sourceAttachmentId` records where it came from and `source` says so.
+   */
+  ingestAttachment: (input: {
+    ownerUserId: string;
+    spaceId: string;
+    attachmentId: string;
+    name?: string;
+    bytes: Uint8Array;
+  }) => Promise<ArtifactRecord>;
   list: (ownerUserId: string, spaceId: string) => Promise<ArtifactRecord[]>;
   get: (
     ownerUserId: string,
@@ -141,6 +154,7 @@ function toArtifact(row: typeof spaceArtifacts.$inferSelect): ArtifactRecord {
       : [],
     source: row.source,
     parentId: row.parentId ?? null,
+    sourceAttachmentId: row.sourceAttachmentId ?? null,
     createdAt: row.createdAt,
   };
 }
@@ -216,6 +230,7 @@ export function createPdfStore(database: Database): PdfStore {
       inspection: PdfInspection;
       source: string;
       parentId: string | null;
+      sourceAttachmentId?: string | null;
     },
   ): Promise<ArtifactRecord> {
     const safeName = sanitizeFileName(input.name);
@@ -249,6 +264,7 @@ export function createPdfStore(database: Database): PdfStore {
           source: input.source,
           parentId: input.parentId,
           attachmentId: attachment.id,
+          sourceAttachmentId: input.sourceAttachmentId ?? null,
         })
         .returning();
       if (!row) throw new PageError("File could not be saved.", 500);
@@ -279,6 +295,35 @@ export function createPdfStore(database: Database): PdfStore {
 
   return {
     upload,
+
+    async ingestAttachment(input) {
+      await requireSpace(input.ownerUserId, input.spaceId);
+      if (input.bytes.length > MAX_PDF_BYTES)
+        throw new PageError("PDFs must be 10 MB or smaller", 413);
+      // A retried webhook must not mint a second copy of the same email attachment.
+      const [existing] = await database
+        .select()
+        .from(spaceArtifacts)
+        .where(
+          and(
+            eq(spaceArtifacts.sourceAttachmentId, input.attachmentId),
+            eq(spaceArtifacts.spaceId, input.spaceId),
+          ),
+        )
+        .limit(1);
+      if (existing) return toArtifact(existing);
+      const inspection = await inspectPdf(input.bytes);
+      if (inspection.pageCount > 500)
+        throw new PageError("PDFs must have 500 pages or fewer", 422);
+      return persist(input.ownerUserId, input.spaceId, {
+        name: input.name ?? "email-attachment.pdf",
+        bytes: input.bytes,
+        inspection,
+        source: "Received by email",
+        parentId: null,
+        sourceAttachmentId: input.attachmentId,
+      });
+    },
 
     async list(ownerUserId, spaceId) {
       await requireSpace(ownerUserId, spaceId);

@@ -282,6 +282,11 @@ export const auditEventTypes = [
   // A computer moved onto the current image. Its files and sign-ins are kept, but a running one is
   // restarted, which interrupts whatever it was doing, so who asked is worth a row.
   "computer.updated",
+  // G10: a drawn region in the visual editor became a click or a type during takeover.
+  "computer.visual_edit",
+  // G11: the local computer-use opt-in changed, and a local action the desktop sidecar ran.
+  "computer.local_use_changed",
+  "computer.local_action",
   /**
    * The boundary this deployment booted with.
    *
@@ -510,6 +515,12 @@ export const auditEventTypes = [
    * sign-in that bypasses the rule.
    */
   "session.break_glass",
+  /* G39: a passkey registered or removed, and a passkey assertion answered for a Bot's page. */
+  "passkey.registered",
+  "passkey.removed",
+  "passkey.assertion_served",
+  /* G39: a service-account token authenticated a non-human actor. */
+  "service_account.authenticated",
   /* SCIM 2.0: a directory creating, suspending and restoring somebody. */
   "person.provisioned",
   "person.deprovisioned",
@@ -562,6 +573,11 @@ export const auditEventTypes = [
    */
   "send.succeeded",
   "send.refused",
+  // G12: an outbound send that the safety sample auto-reviewed and passed before it went out.
+  "send.sampled",
+  /* G26 SCM/PR: a review comment posted on a pull request, and a refusal that stopped one. */
+  "scm.review_comment",
+  "scm.review_comment_refused",
   /* Spaces, Pages and PDFs (08 §7). Never page content or PDF form values. */
   "space.created",
   "space.updated",

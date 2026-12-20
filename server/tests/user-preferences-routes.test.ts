@@ -52,6 +52,8 @@ test("preferences default to thread and persist separately for each authenticate
   expect(await (await alice.request(path)).json()).toEqual({
     preferences: {
       messageListEmphasis: "thread",
+      memory: { learningEnabled: true, retentionDays: null },
+      profile: { tone: null },
     },
   });
   const saved = await alice.request(
@@ -59,15 +61,11 @@ test("preferences default to thread and persist separately for each authenticate
     patch({ messageListEmphasis: "agent" }),
   );
   expect(saved.status).toBe(200);
-  expect(await (await appFor("alice").request(path)).json()).toEqual({
-    preferences: {
-      messageListEmphasis: "agent",
-    },
+  expect(await (await appFor("alice").request(path)).json()).toMatchObject({
+    preferences: { messageListEmphasis: "agent" },
   });
-  expect(await (await appFor("bob").request(path)).json()).toEqual({
-    preferences: {
-      messageListEmphasis: "thread",
-    },
+  expect(await (await appFor("bob").request(path)).json()).toMatchObject({
+    preferences: { messageListEmphasis: "thread" },
   });
 });
 

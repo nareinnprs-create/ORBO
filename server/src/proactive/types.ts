@@ -89,10 +89,20 @@ export type ProactiveSuggestion = {
   sourceRef: string | null;
   sourceLink: string | null;
   status: SuggestionStatus;
+  /** How many times the owner put this suggestion off (G29). */
+  snoozeCount: number;
+  /** No push before this moment, or null. */
+  snoozedUntil: Date | null;
   deliveredAt: Date | null;
   resolvedAt: Date | null;
   createdAt: Date;
 };
+
+/** How far ahead an owner may snooze one suggestion. */
+export const MAX_SNOOZE_HOURS = 168;
+export const snoozeInputSchema = z
+  .object({ hours: z.number().min(0.05).max(MAX_SNOOZE_HOURS).optional() })
+  .strict();
 
 export class ProactiveRefusedError extends Error {
   constructor(message: string) {

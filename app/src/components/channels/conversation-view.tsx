@@ -19,6 +19,7 @@ import {
 } from "@/components/channels/composer";
 import { attachmentUrl } from "@/lib/channels/attachments";
 import type { Attachment } from "@/lib/client-runtime";
+import { createTraceRecorder } from "@/lib/telemetry/trace";
 import { newId } from "../../lib/new-id";
 
 export function ConversationView({
@@ -275,9 +276,31 @@ export function ConversationView({
 
   const start = async (draft: ComposerDraft) => {
     setRunning(true);
+    /*
+     * G46: a structured trace for the turn. One run id per turn; the start and the end (or the
+     * failure) are posted to `/api/traces`, where the G8 trace viewer replays them. Best-effort:
+     * a trace that cannot be sent never touches the turn.
+     */
+    const trace = createTraceRecorder({
+      runId: `turn-${newId()}`,
+      threadId: channelId ?? null,
+    });
+    trace.record("turn.start", {
+      channelId: channelId ?? null,
+      agentId: agents[0]?.id ?? null,
+      characters: draft.text.length,
+      attachments: draft.attachments.length,
+    });
     try {
       await onSubmit(draft);
+      trace.record("turn.done", {});
+    } catch (error) {
+      trace.record("turn.failed", {
+        message: error instanceof Error ? error.message : String(error),
+      });
+      throw error;
     } finally {
+      void trace.flush();
       setRunning(false);
     }
   };
@@ -425,6 +448,14 @@ export function ConversationView({
           commandNames={(commands ?? [])
             .map((command) => command.name)
             .join(",")}
+          {...(channelId
+            ? {
+                feedbackContext: {
+                  threadId: channelId,
+                  ...(agents[0]?.id ? { agentId: agents[0].id } : {}),
+                },
+              }
+            : {})}
           messages={messages}
           onRemoveQueued={(id) => {
             apply({ id, type: "remove" });

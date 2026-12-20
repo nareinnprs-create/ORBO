@@ -26,6 +26,7 @@ const DEFAULT_PREFERENCES: ApprovalPreferences = {
   enabled: false,
   autoReview: false,
   hostCommands: "ask",
+  sendSampleRate: 0,
 };
 const DEFAULT_TEAM: ApprovalTeamSettings = {
   enforceAutoReview: false,
@@ -282,6 +283,8 @@ function createPolicyStore(database: Database): ApprovalPolicyStore {
           enabled: row.enabled,
           autoReview: row.autoReview,
           hostCommands: row.hostCommands,
+          // Tolerated absent: a row written before G12 has no rate yet.
+          sendSampleRate: row.sendSampleRate ?? 0,
         }
       : { ...DEFAULT_PREFERENCES };
   };

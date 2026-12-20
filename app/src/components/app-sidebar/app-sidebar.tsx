@@ -297,6 +297,7 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
               <InputGroup className="bg-background text-sm rounded-lg h-9">
                 <InputGroupInput
                   aria-label="Search channels"
+                  id="orbo-channel-search"
                   onChange={(event) => setSearch(event.target.value)}
                   placeholder="Search..."
                   value={search}
@@ -468,6 +469,42 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
                 <IconFileSearch />
               </div>
               <span className="text-sm">Research</span>
+            </SidebarMenuButton>
+          </SidebarMenuItem>
+          <SidebarMenuItem>
+            {/* G1-G4: plan/goal loops, subagents and background worktrees, owner-scoped. */}
+            <SidebarMenuButton
+              className="hover:bg-foreground/5 h-10"
+              render={(props) => (
+                <Link
+                  {...props}
+                  to="/agents"
+                  activeProps={{ className: "bg-foreground/5" }}
+                />
+              )}
+            >
+              <div className="size-[28px] flex items-center justify-center">
+                <IconBolt />
+              </div>
+              <span className="text-sm">Agents</span>
+            </SidebarMenuButton>
+          </SidebarMenuItem>
+          <SidebarMenuItem>
+            {/* G6/G8: workflows, hooks and the run trace viewer. */}
+            <SidebarMenuButton
+              className="hover:bg-foreground/5 h-10"
+              render={(props) => (
+                <Link
+                  {...props}
+                  to="/workflows"
+                  activeProps={{ className: "bg-foreground/5" }}
+                />
+              )}
+            >
+              <div className="size-[28px] flex items-center justify-center">
+                <IconBox />
+              </div>
+              <span className="text-sm">Workflows</span>
             </SidebarMenuButton>
           </SidebarMenuItem>
           <SidebarMenuItem>

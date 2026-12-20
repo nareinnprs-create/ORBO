@@ -128,7 +128,17 @@ export const tasks = pgTable(
      * an imported watch (TD-09) still due its next check.
      */
     producerKind: text("producer_kind")
-      .$type<"routine" | "proactive" | "finance" | "monitor" | "research">()
+      .$type<
+        | "routine"
+        | "proactive"
+        | "finance"
+        | "monitor"
+        | "research"
+        | "goal"
+        | "subagent"
+        | "worktree"
+        | "cloud_sync"
+      >()
       .notNull(),
     /** The producer's own id: the routine id, `proactive:<settingId>`, the importer. */
     producerId: text("producer_id").notNull(),
@@ -150,7 +160,7 @@ export const tasks = pgTable(
     ),
     check(
       "tasks_producer_kind_check",
-      sql`${table.producerKind} IN ('routine', 'proactive', 'finance', 'monitor', 'research')`,
+      sql`${table.producerKind} IN ('routine', 'proactive', 'finance', 'monitor', 'research', 'goal', 'subagent', 'worktree', 'cloud_sync')`,
     ),
   ],
 );

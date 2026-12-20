@@ -100,6 +100,16 @@ export type PluginServer = {
    * {@link accountMode} is not `"shared"`.
    */
   sharedVendorConnected: boolean;
+  /** Per-server custom instructions (G24). Empty when unset. */
+  customInstructions?: string;
+  /** Per-server retry/timeout policy (G24). Null uses the shipped defaults. */
+  retryPolicy?: {
+    maxRetries: number;
+    retryDelayMs: number;
+    timeoutMs: number;
+  } | null;
+  /** The catalogue's shipped governance note (G24), when the entry has one. */
+  catalogueInstructions?: string | null;
 };
 
 export type PluginSkill = {
@@ -141,6 +151,12 @@ export type CatalogueItem = {
   auth: "none" | "deployment-bearer" | "user-oauth" | "builtin";
   /** True for a vendor that gives every customer their own hostname. */
   perInstance: boolean;
+  /** Marketplace metadata (G23). */
+  category?: string;
+  roles?: string[];
+  hostedOAuth?: boolean;
+  /** The catalogue's shipped governance note (G24), when the entry has one. */
+  instructions?: string;
 };
 
 /** One app in Composio's directory, as the picker shows it. */

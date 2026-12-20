@@ -1,5 +1,7 @@
 import { createFileRoute, Outlet, redirect } from "@tanstack/react-router";
+import { AnnouncementBanner } from "@/components/layout/announcement-banner";
 import { DegradedBanner } from "@/components/layout/degraded-banner";
+import { GlassOverlay } from "@/components/layout/glass-overlay";
 import { currentUserQueryOptions, needsOnboarding } from "../lib/auth/queries";
 import { CopilotProvider } from "../lib/copilot/provider";
 import { AppHotkeys } from "../lib/hotkeys/app-hotkeys";
@@ -26,8 +28,12 @@ export const Route = createFileRoute("/_authed")({
   component: () => (
     <CopilotProvider>
       <AppHotkeys />
+      {/* G42: the glass overlay experiment, default off - renders nothing unless switched on. */}
+      <GlassOverlay />
       {/* One sentence for a degraded dependency, above whatever route sits under the gate. */}
       <DegradedBanner />
+      {/* G41: in-app announcements from the deployment, above the route; empty list draws nothing. */}
+      <AnnouncementBanner />
       <Outlet />
     </CopilotProvider>
   ),

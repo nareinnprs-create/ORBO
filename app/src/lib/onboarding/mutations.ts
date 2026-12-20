@@ -26,10 +26,13 @@ function invalidateCurrentUser(queryClient: QueryClient) {
 
 export function completeOnboardingMutationOptions(queryClient: QueryClient) {
   return mutationOptions({
-    mutationFn: (): Promise<OnboardingStatus> =>
+    mutationFn: (variables?: { role?: string }): Promise<OnboardingStatus> =>
       client("/api/me/onboarding", "onboarding", {
         method: "POST",
-        body: { completed: true },
+        body: {
+          completed: true,
+          ...(variables?.role ? { role: variables.role } : {}),
+        },
         fallback: FALLBACK,
       }),
     /*

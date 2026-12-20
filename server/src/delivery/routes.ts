@@ -87,6 +87,8 @@ export function createDeliveryRoutes(deps: {
   slack?: OrboTagTransport;
   twilio?: TwilioTransport;
   pushProjectId?: string;
+  /** G30: the sender the scheduled-Slack route asks for `chat.scheduleMessage`. */
+  slackSender?: import("../sends/slack").SlackSender;
 }) {
   const routes = new Hono<{ Variables: AppVariables }>();
   routes.use("*", deps.requireUser, bodyLimit({ maxSize: 64 * 1024 }));

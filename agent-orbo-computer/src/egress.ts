@@ -524,6 +524,7 @@ export function egressPolicyFor(botId: string): EgressPolicy | undefined {
  */
 function policiesFor(botId: string | undefined): EgressPolicy[] | "refuse" {
   if (botId) {
+    if (!tunnelEnabledFor(botId)) return [{ mode: "deny_all", rules: [] }];
     const own = policies.get(botId);
     if (own) return [own];
     return policyRequired ? "refuse" : [];
@@ -899,6 +900,40 @@ function forwardPlain(
  * Mounted by index.ts after its token check. The body is `{ policy: EgressPolicy | null }`; null
  * removes the Bot's policy, which returns it to "nothing pushed".
  */
+/**
+ * The egress tunnel toggle (G9).
+ *
+ * A tunnel is the computer's own outbound path: every request leaves through the deployment's
+ * upstream proxy / filter. Turning it off is a per-Bot decision the server pushes, and while it is
+ * off the filter refuses every tunnel with `deny_all` rather than letting traffic leave directly.
+ * It is a separate switch from the network policy because an operator may want to close the tunnel
+ * for one Bot without rewriting its destination rules.
+ */
+const tunnelOff = new Set<string>();
+
+export function tunnelEnabledFor(botId: string): boolean {
+  return !tunnelOff.has(botId);
+}
+
+export function setTunnelEnabled(botId: string, on: boolean): void {
+  if (on) tunnelOff.delete(botId);
+  else tunnelOff.add(botId);
+}
+
+/** `PUT /tunnel` on the computer: `{ enabled: boolean }`. */
+export async function handleTunnelRequest(
+  botId: string,
+  request: Request,
+): Promise<Response> {
+  const body = (await request.json().catch(() => null)) as {
+    enabled?: unknown;
+  } | null;
+  if (typeof body?.enabled !== "boolean")
+    return Response.json({ error: "Expected { enabled }." }, { status: 400 });
+  setTunnelEnabled(botId, body.enabled);
+  return Response.json({ botId, tunnel: body.enabled });
+}
+
 export async function handleEgressPolicyRequest(
   botId: string,
   request: Request,

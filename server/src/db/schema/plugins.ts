@@ -146,6 +146,16 @@ export const mcpServers = pgTable(
      * re-enabling restores the grant exactly as re-advertising a withdrawn tool does.
      */
     disabledTools: text("disabled_tools").array().notNull().default([]),
+    /**
+     * Per-server custom instructions for Bots holding its tools (G24). Appended to the connector
+     * guidance a Bot is told about this server; capped by the route and never executed.
+     */
+    customInstructions: text("custom_instructions").notNull().default(""),
+    /**
+     * Retry/timeout policy (G24). Null uses the shipped defaults (one retry, 2 s backoff, 60 s
+     * call timeout). `{"maxRetries":0..3,"retryDelayMs":0..30000,"timeoutMs":1000..600000}`.
+     */
+    retryPolicy: jsonb("retry_policy"),
     addedBy: text("added_by"),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
@@ -154,6 +164,40 @@ export const mcpServers = pgTable(
     check(
       "mcp_servers_account_mode_check",
       sql`${table.accountMode} IS NULL OR ${table.accountMode} IN ('personal', 'shared')`,
+    ),
+  ],
+);
+
+/**
+ * In-flight OAuth authorizations for a `user-oauth` connector (G24).
+ *
+ * A row is minted when the person is sent to the vendor's consent screen and consumed by the
+ * callback, so a callback replayed or reordered after completion cannot attach a second account;
+ * `expires_at` bounds the attempt to 24 h. The verifier is the PKCE secret: sealed with the
+ * deployment key before it is stored, never logged.
+ */
+export const mcpOauthAttempts = pgTable(
+  "mcp_oauth_attempts",
+  {
+    id: text("id").primaryKey(),
+    serverId: text("server_id")
+      .notNull()
+      .references(() => mcpServers.id, { onDelete: "cascade" }),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    /** The sealed PKCE verifier; the only copy, consumed by the callback. */
+    sealedVerifier: text("sealed_verifier").notNull(),
+    /** Where the callback sends the person afterwards (an app-relative path or null). */
+    returnTo: text("return_to"),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    consumedAt: timestamp("consumed_at", { withTimezone: true }),
+    createdAt: createdAt(),
+  },
+  (table) => [
+    index("mcp_oauth_attempts_server_user_idx").on(
+      table.serverId,
+      table.userId,
     ),
   ],
 );

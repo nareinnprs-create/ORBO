@@ -2,6 +2,7 @@ import { sql } from "drizzle-orm";
 import {
   boolean,
   index,
+  integer,
   pgTable,
   text,
   timestamp,
@@ -78,6 +79,19 @@ export const personalMemories = pgTable(
     formedByAgentId: text("formed_by_agent_id").references(() => agents.id, {
       onDelete: "cascade",
     }),
+    /**
+     * How many times mining saw the person correct the same thing and produced this one intent.
+     * 1 is an ordinary fact; 2 or more means the correction repeated and the fact is ranked first
+     * in every Bot's context. Null on rows that were not mined.
+     */
+    evidenceCount: integer("evidence_count"),
+    /** The last time mining saw the correction behind this row, so a repeat bumps it. */
+    lastReinforcedAt: timestamp("last_reinforced_at", { withTimezone: true }),
+    /**
+     * When the retention window forgets this row, set from the person's current preference. Null
+     * keeps it forever; a row past this date is hidden at once and reclaimed by the sweep.
+     */
+    expiresAt: timestamp("expires_at", { withTimezone: true }),
     sourceApp: text("source_app"),
     sourceRef: text("source_ref"),
     sourceLink: text("source_link"),
@@ -104,8 +118,35 @@ export const personalMemories = pgTable(
     uniqueIndex("personal_memories_formed_digest_idx")
       .on(table.ownerUserId, table.importDigest)
       .where(sql`${table.formedBy} = 'bot'`),
+    // A mined fact is one row per person and content, tombstone included: a repeated correction
+    // bumps the row's evidence instead of storing a second copy, and a forgotten one stays gone.
+    uniqueIndex("personal_memories_mined_digest_idx")
+      .on(table.ownerUserId, table.importDigest)
+      .where(sql`${table.formedBy} = 'mining'`),
   ],
 );
+
+/**
+ * What the person told their desktop, and which app they are in, for the next turn.
+ *
+ * One row per person, replaced in place. This is a context feed, not history: a turn reads the
+ * latest state and nothing else, so the table never grows and nothing older than the last report
+ * is kept. `context` is the desktop's own JSON, stored as reported and capped by the route; it
+ * is handed to the model as untrusted data, never as instructions.
+ */
+export const workspaceContext = pgTable("workspace_context", {
+  userId: text("user_id")
+    .primaryKey()
+    .references(() => users.id, { onDelete: "cascade" }),
+  platform: text("platform").notNull(),
+  context: jsonb("context").$type<Record<string, unknown>>().notNull(),
+  reportedAt: timestamp("reported_at", { withTimezone: true })
+    .notNull()
+    .defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true })
+    .notNull()
+    .defaultNow(),
+});
 
 /**
  * How far mining has read each conversation it read at all.

@@ -24,7 +24,8 @@ const auth = {
 };
 
 /** The global ceiling: dictation's, which is the largest of the per-route limits. */
-const GLOBAL_LIMIT = 10 * 1024 * 1024 + 64 * 1024;
+// The ceiling follows the largest governed upload (video inline tier 36 MiB, plus 64 KiB slack).
+const GLOBAL_LIMIT = 36 * 1024 * 1024 + 128 * 1024;
 
 describe("the global body ceiling", () => {
   test("an ungoverned route refuses a body past the ceiling, with the api's error shape", async () => {
@@ -36,7 +37,7 @@ describe("the global body ceiling", () => {
     const response = await app.request("http://orbo.local/api/capabilities", {
       method: "POST",
       headers: { "content-length": String(GLOBAL_LIMIT + 1) },
-      body: "x",
+      body: new Uint8Array(GLOBAL_LIMIT + 1),
     });
 
     expect(response.status).toBe(413);
@@ -64,8 +65,8 @@ describe("the global body ceiling", () => {
 
     const stream = new ReadableStream<Uint8Array>({
       start(controller) {
-        controller.enqueue(new Uint8Array(GLOBAL_LIMIT / 2).fill(120));
-        controller.enqueue(new Uint8Array(GLOBAL_LIMIT / 2 + 1).fill(120));
+        controller.enqueue(new Uint8Array(GLOBAL_LIMIT).fill(120));
+        controller.enqueue(new Uint8Array(1).fill(120));
         controller.close();
       },
     });

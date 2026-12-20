@@ -477,6 +477,62 @@
       "when": 1797649441262,
       "tag": "0067_approvals_interop_evidence",
       "breakpoints": true
+    },
+    {
+      "idx": 68,
+      "version": "7",
+      "when": 1797649441263,
+      "tag": "0068_space_pdf_source_knowledge",
+      "breakpoints": true
+    },
+    {
+      "idx": 69,
+      "version": "7",
+      "when": 1797682621047,
+      "tag": "0069_g15_g17_memory_v2",
+      "breakpoints": true
+    },
+    {
+      "idx": 70,
+      "version": "7",
+      "when": 1797682640178,
+      "tag": "0070_parity_g1_g8",
+      "breakpoints": true
+    },
+    {
+      "idx": 71,
+      "version": "7",
+      "when": 1797684641026,
+      "tag": "0071_g46_client_reports",
+      "breakpoints": true
+    },
+    {
+      "idx": 72,
+      "version": "7",
+      "when": 1797686777437,
+      "tag": "0072_g23_g28_parity",
+      "breakpoints": true
+    },
+    {
+      "idx": 73,
+      "version": "7",
+      "when": 1797689893632,
+      "tag": "0073_g42_survey_responses",
+      "breakpoints": true
+    },
+    {
+      "idx": 74,
+      "version": "7",
+      "when": 1797690213414,
+      "tag": "0074_g41_announcements",
+      "breakpoints": true
+    },
+    {
+      "idx": 75,
+      "version": "7",
+      "when": 1797720982595,
+      "tag": "0075_g37_g40_enterprise_auth",
+      "breakpoints": true
     }
   ]
 }

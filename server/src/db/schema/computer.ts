@@ -4,14 +4,18 @@
  * Split by owner so two people can add tables all day without touching the same lines. Add tables
  * here; never edit core.ts or coworker.ts to do it.
  */
+import { sql } from "drizzle-orm";
 import {
+  boolean,
   index,
   integer,
   pgTable,
   primaryKey,
   text,
   timestamp,
+  uniqueIndex,
 } from "drizzle-orm/pg-core";
+import { users } from "./core";
 import { jsonb } from "./json";
 
 /**
@@ -129,5 +133,125 @@ export const computerPageFrame = pgTable(
     primaryKey({ columns: [table.computerId, table.toolCallId] }),
     // The reaper's query: everything older than the retention window, whoever it belongs to.
     index("computer_page_frame_captured_idx").on(table.capturedAt),
+  ],
+);
+
+/**
+ * G9-G11 - per-Bot computer parity controls, durable across restarts.
+ *
+ * `tunnel` is the egress tunnel policy toggle (G9): false pushes `deny_all` to the computer so
+ * nothing leaves. `forever` is the persistent Chromium partition ("forever box", G9) that is never
+ * evicted for being idle. `localUse` is the opt-in gate for G11 (driving the user's own desktop).
+ * All three are pushed to the computer process by the gateway when they change.
+ */
+export const computerParity = pgTable("computer_parity", {
+  botId: text("bot_id").primaryKey(),
+  tunnel: boolean("tunnel").notNull().default(true),
+  forever: boolean("forever").notNull().default(false),
+  localUse: boolean("local_use").notNull().default(false),
+  updatedAt: timestamp("updated_at", { withTimezone: true })
+    .notNull()
+    .defaultNow(),
+});
+
+/**
+ * G10 - hosted/remote browser sessions with a live view.
+ *
+ * One row per Bot whose browser is driven through the hosted live view (the noVNC-style surface).
+ * `viewport` is the frame size the view is drawn at, so the visual editor can map a drawn region
+ * back to viewport pixels.
+ */
+export const remoteBrowserSessions = pgTable(
+  "remote_browser_sessions",
+  {
+    botId: text("bot_id").primaryKey(),
+    ownerUserId: text("owner_user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    /** `screencast` frames over the computer's stream socket. */
+    transport: text("transport").notNull().default("screencast"),
+    viewport: jsonb("viewport").notNull().default({ width: 1280, height: 800 }),
+    startedAt: timestamp("started_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    lastSeenAt: timestamp("last_seen_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [index("remote_browser_sessions_owner_idx").on(table.ownerUserId)],
+);
+
+/**
+ * G10 - per-user CUA (computer-use agent) model configuration.
+ *
+ * A CUA model drives a browser by screenshots and coordinates rather than DOM tools, so it is
+ * routed separately from the default chat model. `chain` is an ordered list of `provider/model`
+ * candidates; `costLimitMicros` is the per-run ceiling (null means none). The deployment default is
+ * the row with a null owner.
+ */
+export const cuaModelConfig = pgTable("cua_model_config", {
+  id: text("id").primaryKey(),
+  ownerUserId: text("owner_user_id").references(() => users.id, {
+    onDelete: "cascade",
+  }),
+  chain: jsonb("chain").notNull().default(sql`'[]'::jsonb`),
+  costLimitMicros: integer("cost_limit_micros"),
+  updatedAt: timestamp("updated_at", { withTimezone: true })
+    .notNull()
+    .defaultNow(),
+});
+
+/**
+ * G11 - local computer use: a separate per-user opt-in gate for driving the user's own desktop.
+ *
+ * Kept apart from the hosted computer on purpose: a Bot with a hosted browser has no permission to
+ * touch the machine the person is sitting at. The desktop app's sidecar drives the local UI, and
+ * the server refuses every local action until this row says the person opted in.
+ */
+export const localComputerUse = pgTable("local_computer_use", {
+  ownerUserId: text("owner_user_id")
+    .primaryKey()
+    .references(() => users.id, { onDelete: "cascade" }),
+  enabled: boolean("enabled").notNull().default(false),
+  enabledAt: timestamp("enabled_at", { withTimezone: true }),
+  updatedAt: timestamp("updated_at", { withTimezone: true })
+    .notNull()
+    .defaultNow(),
+});
+
+/**
+ * G13 - per-site logins vault for the computer profile.
+ *
+ * The same encrypted envelope as `saved_logins` (`credentials.ts` `encryptSecret`), scoped by
+ * origin and usable by the computer's sign-in path. The list route returns site + username only;
+ * the password is never returned, logged or written to the transcript. `meta` holds non-secret
+ * hints such as the username field selector so the computer can fill a form it has not seen.
+ */
+export const siteLogins = pgTable(
+  "site_logins",
+  {
+    id: text("id").primaryKey(),
+    ownerUserId: text("owner_user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    origin: text("origin").notNull(),
+    username: text("username").notNull(),
+    encryptedPassword: text("encrypted_password").notNull(),
+    meta: jsonb("meta").notNull().default({}),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
+  },
+  (table) => [
+    uniqueIndex("site_logins_owner_origin_username_idx").on(
+      table.ownerUserId,
+      table.origin,
+      table.username,
+    ),
+    index("site_logins_owner_origin_idx").on(table.ownerUserId, table.origin),
   ],
 );

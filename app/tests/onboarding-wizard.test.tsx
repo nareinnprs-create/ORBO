@@ -285,6 +285,8 @@ test("a chosen first Bot completes onboarding into its conversation", async () =
       .disabled,
   ).toBe(false);
   fireEvent.click(view.getByRole("button", { name: "Continue" }));
+  // G23: the role step is skippable; continue without picking one.
+  fireEvent.click(await view.findByRole("button", { name: "Continue" }));
 
   const pick = await view.findByRole("button", { name: /Scout/ });
   fireEvent.click(pick);
@@ -322,6 +324,8 @@ test("finishing without a choice lands at home, as it always has", async () => {
     }),
   );
   fireEvent.click(view.getByRole("button", { name: "Continue" }));
+  // Skip the role step (G23).
+  fireEvent.click(await view.findByRole("button", { name: "Continue" }));
   fireEvent.click(view.getByRole("button", { name: "Get started" }));
 
   await waitFor(
@@ -351,4 +355,55 @@ test("the policy step states what the deployment enforces and records", async ()
   ).toBeTruthy();
   // Nothing is recorded until the wizard completes: no acceptance POST exists apart from it.
   expect(posts).toEqual([]);
+});
+
+test("a role picked on the role step is carried to the completion POST (G23)", async () => {
+  mockFetch();
+  global.fetch = (async (path: string, init?: RequestInit) => {
+    if (path === "/api/plugins/marketplace") {
+      return Response.json({
+        roles: [
+          {
+            role: "engineer",
+            label: "Engineer",
+            summary: "Code.",
+            starterPrompts: ["Review my PRs."],
+            recommended: ["github"],
+          },
+        ],
+      });
+    }
+    if (path === "/api/me/onboarding" && init?.method === "POST") {
+      posts.push({ path, body: JSON.parse(init.body as string) });
+      return Response.json({ step: 2, completedAt: "2026-01-01T00:00:00Z" });
+    }
+    if (path.startsWith("/api/agents")) {
+      return Response.json({ agents: [] });
+    }
+    return new Response(null, { status: 500 });
+  }) as unknown as typeof fetch;
+  const { view } = renderWizard(
+    seededClient({ user: user(), health: connectedHealth, agents: [] }),
+  );
+  fireEvent.click(await view.findByRole("button", { name: "Continue" }));
+  fireEvent.click(await view.findByRole("button", { name: "Continue" }));
+  fireEvent.click(
+    await view.findByRole("checkbox", {
+      name: /I understand how Bots act on this deployment/,
+    }),
+  );
+  fireEvent.click(view.getByRole("button", { name: "Continue" }));
+  const engineer = await view.findByRole("button", { name: "Engineer" });
+  fireEvent.click(engineer);
+  expect(await view.findByText("Review my PRs.")).toBeTruthy();
+  fireEvent.click(view.getByRole("button", { name: "Continue" }));
+  fireEvent.click(view.getByRole("button", { name: "Get started" }));
+  await waitFor(() => {
+    expect(posts).toEqual([
+      {
+        path: "/api/me/onboarding",
+        body: { completed: true, role: "engineer" },
+      },
+    ]);
+  });
 });

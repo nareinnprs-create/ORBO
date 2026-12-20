@@ -174,6 +174,7 @@ export function createApprovalService(
       autoReview: preferences.autoReview || team.enforceAutoReview,
       askBeforeChanges: preferences.enabled,
       autoRunReads: team.autoRunReads,
+      sendSampleRate: preferences.sendSampleRate ?? 0,
       ...(options.review ? { model: options.review } : {}),
     });
     // An unremarkable read is not a verdict anybody asked for; everything else is on the trail.
@@ -314,7 +315,11 @@ export function createApprovalService(
       }
       const outcome = await evaluate(candidate);
       if (outcome) {
-        if (outcome.behaviour === "allow") return;
+        if (outcome.behaviour === "allow")
+          // G12: say when a sampled send was allowed only because the reviewer passed it.
+          return outcome.source === "auto_review" && outcome.review
+            ? { sampled: true, complete: async () => undefined }
+            : undefined;
       } else if (
         candidate.effect === "read" ||
         !(await store.enabled(candidate.actorId))

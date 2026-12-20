@@ -4,6 +4,8 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { AppErrorBoundary } from "./components/app-error-boundary";
 import { onSessionExpired } from "./lib/auth/session-expiry";
+import { restoreLocale } from "./lib/i18n";
+import { installClientReports } from "./lib/telemetry/log-buffer";
 import { queryClient } from "./query-client";
 import { router } from "./router";
 import "@/lib/client-runtime/styles.css";
@@ -18,6 +20,13 @@ onSessionExpired(() => {
   queryClient.clear();
   return router.navigate({ to: "/sign" });
 });
+
+// G46: uncaught errors, unhandled rejections and a stalled main thread become crash/ANR reports
+// the ingest endpoint keeps; a spool that survives a reload is flushed on the next visit.
+installClientReports();
+
+// G44: the locale picked on the settings page survives a reload; English is the default.
+restoreLocale();
 
 const rootElement = document.getElementById("root");
 

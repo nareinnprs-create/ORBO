@@ -295,16 +295,23 @@ function startAuthenticatedUpstream(port: number) {
 }
 
 async function waitForProxy(port: number) {
-  const deadline = Date.now() + 2_000;
+  // Generous under a full-suite run on Windows: a child process that imports the whole app and
+  // binds a port can take well over 2s when other test files are competing for the machine.
+  // Polled with a short per-request timeout so a slow accept cannot stall the whole wait, and
+  // bounded by a wall-clock deadline so the whole wait never exceeds the test timeout.
+  const started = Date.now();
+  const deadline = started + 30_000;
   while (Date.now() < deadline) {
     try {
       const response = await fetch(
         `http://127.0.0.1:${port}/assets/proxy-readiness`,
+        { signal: AbortSignal.timeout(400) },
       );
       if (response.status === 404) return;
     } catch {
-      await Bun.sleep(25);
+      // not ready yet
     }
+    await Bun.sleep(75);
   }
   throw new Error("proxy did not start");
 }
@@ -375,9 +382,11 @@ async function failedHandshake(url: string, headers: HeadersInit = {}) {
   const socket = new BunWebSocket(url, { headers });
   try {
     await new Promise<void>((resolve, reject) => {
+      // Generous under a full-suite Windows run: the proxy child process can take seconds to
+      // start before the handshake is attempted.
       const timeout = setTimeout(
         () => reject(new Error("handshake stayed pending")),
-        7_000,
+        20_000,
       );
       socket.onopen = () => events.push("open");
       socket.onerror = () => events.push("error");
@@ -399,7 +408,7 @@ async function connectWebSocket(url: string, headers: HeadersInit) {
     const timeout = setTimeout(() => {
       socket.close();
       reject(new Error("websocket did not open"));
-    }, 1_000);
+    }, 10_000);
     socket.addEventListener(
       "open",
       () => {

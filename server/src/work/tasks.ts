@@ -40,7 +40,11 @@ export type TaskProducerKind =
   | "proactive"
   | "finance"
   | "monitor"
-  | "research";
+  | "research"
+  | "goal"
+  | "subagent"
+  | "worktree"
+  | "cloud_sync";
 
 export type TaskProducer = { kind: TaskProducerKind; id: string };
 

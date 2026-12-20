@@ -29,6 +29,10 @@ import type { ApprovalContinuation } from "../approvals/types";
 import type { AuditInitiator } from "../audit";
 import type { ChannelStore } from "../channels/routes";
 import { HeadlessToolSuspension } from "../computer/headless-tools";
+import {
+  type AutomationHealthStore,
+  backoffMinutesFor,
+} from "../parity/automation";
 import type { RoutineStore } from "./store";
 
 /** Everything a headless turn needs, injectable so tests never dial a model. */
@@ -90,8 +94,17 @@ export function createRoutineRunner(options: {
   routineStore: RoutineStore;
   channelStore: ChannelStore;
   runTurn: TurnRunner;
+  /**
+   * G31: automation fatigue/backoff metrics, written on every failed and successful firing. Absent
+   * leaves the runner behaving exactly as before — the switch-off rule still runs on the run rows.
+   */
+  automationHealth?: Pick<
+    AutomationHealthStore,
+    "recordFailure" | "recordSuccess"
+  >;
 }): RoutineRunner {
   const { routineStore, channelStore, runTurn } = options;
+  const automationHealth = options.automationHealth;
 
   async function runOnce(routineRunId: string): Promise<void> {
     const context = await routineStore.runContext(routineRunId);
@@ -192,6 +205,39 @@ export function createRoutineRunner(options: {
       await routineStore.finishRun(routineRunId, "failed", reason);
 
       /*
+       * G31 METRICS, before the rule reads the streak: the automation health row is the metric's
+       * source and carries the backoff the sweep applies next. Its own try/catch — metrics are
+       * never allowed to break a firing whose failure is already on the row.
+       */
+      if (automationHealth) {
+        try {
+          const health = await automationHealth.recordFailure({
+            routineId,
+            ownerUserId,
+            agentId,
+          });
+          console.info(
+            JSON.stringify({
+              type: "automation-fatigue",
+              routineId,
+              consecutiveFailures: health.consecutiveFailures,
+              backoffMinutes: health.backoffMinutes,
+              fatigued: health.fatigued,
+            }),
+          );
+        } catch (metricError) {
+          console.error(
+            JSON.stringify({
+              type: "routine-automation-metrics-failed",
+              routineId,
+              routineRunId,
+              reason: reasonOf(metricError),
+            }),
+          );
+        }
+      }
+
+      /*
        * THE FATIGUE RULE, read after the failure is recorded — the count has to include this
        * firing, or the tenth failure in a row reads as the ninth and the routine keeps going.
        *
@@ -211,6 +257,17 @@ export function createRoutineRunner(options: {
           // that fails.
           await routineStore.setEnabled(ownerUserId, routineId, false);
           await say(SWITCHED_OFF);
+        } else if (failures > 1) {
+          // G31: say how long the next attempt will wait, so a person watching the channel knows
+          // the routine is backing off rather than silently retrying.
+          console.info(
+            JSON.stringify({
+              type: "automation-backoff",
+              routineId,
+              consecutiveFailures: failures,
+              backoffMinutes: backoffMinutesFor(failures),
+            }),
+          );
         }
         // In between, nothing is said. The run rows carry it, and the routines page reads them.
       } catch (fatigueError) {
@@ -233,6 +290,24 @@ export function createRoutineRunner(options: {
      */
     await say(replyText);
     await routineStore.finishRun(routineRunId, "succeeded");
+    if (automationHealth) {
+      try {
+        await automationHealth.recordSuccess({
+          routineId,
+          ownerUserId,
+          agentId,
+        });
+      } catch (metricError) {
+        console.error(
+          JSON.stringify({
+            type: "routine-automation-metrics-failed",
+            routineId,
+            routineRunId,
+            reason: reasonOf(metricError),
+          }),
+        );
+      }
+    }
   }
 
   return {

@@ -656,3 +656,63 @@ export function recheckBrokeredConnectionMutationOptions(
     onSettled: () => invalidatePlugins(queryClient),
   });
 }
+
+/**
+ * Per-server custom instructions and retry/timeout policy (G24). Administrator-only; the server
+ * caps the instructions at 2,000 characters and clamps the policy to the shipped bounds.
+ */
+export function setPluginServerOptionsMutationOptions(
+  queryClient: QueryClient,
+) {
+  return mutationOptions({
+    mutationFn: async (variables: {
+      serverId: string;
+      customInstructions?: string;
+      retryPolicy?: {
+        maxRetries?: number;
+        retryDelayMs?: number;
+        timeoutMs?: number;
+      } | null;
+    }) => {
+      await client(
+        `/api/plugins/servers/${encodeURIComponent(variables.serverId)}/options`,
+        {
+          method: "PUT",
+          body: {
+            ...(variables.customInstructions !== undefined
+              ? { customInstructions: variables.customInstructions }
+              : {}),
+            ...(variables.retryPolicy !== undefined
+              ? { retryPolicy: variables.retryPolicy }
+              : {}),
+          },
+          fallback: "Those server settings could not be saved.",
+        },
+      );
+    },
+    onSettled: () => invalidatePlugins(queryClient),
+  });
+}
+
+/**
+ * A cheap reachability probe for one server (G24): lists its tools under its own retry policy and
+ * says whether a failure looks like a missing or expired credential.
+ */
+export function probePluginServerMutationOptions() {
+  return mutationOptions({
+    mutationFn: async (
+      serverId: string,
+    ): Promise<{
+      ok: boolean;
+      tools: number;
+      needsAuth: boolean;
+      error?: string;
+    }> => {
+      const response = await client(
+        `/api/plugins/servers/${encodeURIComponent(serverId)}/probe`,
+        { method: "POST", fallback: "That server could not be probed." },
+      );
+      return response.json();
+    },
+  });
+}

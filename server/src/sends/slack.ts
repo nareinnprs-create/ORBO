@@ -50,12 +50,27 @@ export function slackWebhookUrlRefusal(raw: string): string | null {
   return null;
 }
 
-export type SlackPost = { text: string };
+export type SlackPost = {
+  text: string /** When set, the message is scheduled for that instant. */;
+  scheduledFor?: Date;
+};
 
 export type SlackWebhookReader = {
   /** The live webhook URL, or null when this deployment holds none. */
   readWebhook(): Promise<string | null>;
+  /**
+   * The live bot token (G25), or null when this deployment holds none. A bot token is what makes
+   * scheduled messages possible: incoming webhooks have no `chat.scheduleMessage` API. Stored as
+   * a `connector` credential, provider `slack-bot`, key `deployment`.
+   */
+  readBotToken?(): Promise<string | null>;
 };
+
+/** The vault provider/key a Slack bot token is stored under (G25). */
+export const SLACK_BOT_PROVIDER = "slack-bot";
+
+/** The `chat.scheduleMessage` endpoint; pinned, never taken from a caller. */
+const SLACK_SCHEDULE_URL = "https://slack.com/api/chat.scheduleMessage";
 
 /** Production reader: one live `connector` credential out of the vault, decrypted per send. */
 export function createSlackWebhookReader(input: {
@@ -68,6 +83,24 @@ export function createSlackWebhookReader(input: {
       const found = await input.store.findLiveByKey({
         kind: "connector",
         provider: SLACK_WEBHOOK_PROVIDER,
+        keyId: SLACK_WEBHOOK_KEY_ID,
+      });
+      if (!found) return null;
+      try {
+        return await decryptCredentialForUse(
+          input.encryptionKey,
+          input.reader,
+          found.id,
+        );
+      } catch (error) {
+        if (error instanceof CredentialUnusableError) return null;
+        throw error;
+      }
+    },
+    async readBotToken() {
+      const found = await input.store.findLiveByKey({
+        kind: "connector",
+        provider: SLACK_BOT_PROVIDER,
         keyId: SLACK_WEBHOOK_KEY_ID,
       });
       if (!found) return null;
@@ -119,6 +152,9 @@ export function createSlackWebhookSender(
         );
       const refusal = slackWebhookUrlRefusal(webhook);
       if (refusal) throw new SlackSendError(`${refusal} Nothing was sent.`);
+      if (post.scheduledFor) {
+        return scheduleMessage(post, post.scheduledFor);
+      }
       const answered = await postJson(webhook, {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -135,4 +171,62 @@ export function createSlackWebhookSender(
       return { id: "slack-webhook" };
     },
   };
+
+  /**
+   * Schedule one message (G25) through `chat.scheduleMessage`, using the stored bot token and
+   * the channel the token's app was invited to (`SLACK_SCHEDULE_CHANNEL`). A webhook cannot
+   * schedule, so without a bot token and channel this is a clear refusal, never a silent send.
+   */
+  async function scheduleMessage(
+    post: SlackPost,
+    scheduledFor: Date,
+  ): Promise<{ id: string }> {
+    const token = await reader.readBotToken?.();
+    if (!token)
+      throw new SlackSendError(
+        "Scheduling a Slack message needs a bot token stored as a `slack-bot` connector credential; an incoming webhook cannot schedule. Nothing was sent.",
+      );
+    const channel = process.env.ORBO_SLACK_SCHEDULE_CHANNEL?.trim();
+    if (!channel)
+      throw new SlackSendError(
+        "Scheduling a Slack message needs ORBO_SLACK_SCHEDULE_CHANNEL (the channel id the bot posts to). Nothing was sent.",
+      );
+    const when = Math.floor(scheduledFor.getTime() / 1000);
+    if (when * 1000 <= Date.now())
+      throw new SlackSendError(
+        "The scheduled time is in the past. Nothing was sent.",
+      );
+    const answered = await postJson(SLACK_SCHEDULE_URL, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${token}`,
+        "content-type": "application/json; charset=utf-8",
+      },
+      body: JSON.stringify({ channel, text: post.text, post_at: when }),
+    });
+    let parsed: {
+      ok?: unknown;
+      scheduled_message_id?: unknown;
+      error?: unknown;
+    } | null = null;
+    try {
+      parsed = JSON.parse(answered.text) as {
+        ok?: unknown;
+        scheduled_message_id?: unknown;
+        error?: unknown;
+      } | null;
+    } catch {
+      // Not JSON: a proxy page, not Slack's answer.
+    }
+    if (!answered.ok || parsed?.ok !== true)
+      throw new SlackSendError(
+        `Slack refused to schedule the message (${typeof parsed?.error === "string" ? parsed.error : `HTTP ${answered.status}`}).`,
+      );
+    return {
+      id:
+        typeof parsed.scheduled_message_id === "string"
+          ? parsed.scheduled_message_id
+          : "slack-scheduled",
+    };
+  }
 }

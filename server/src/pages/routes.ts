@@ -12,6 +12,11 @@ import type { ContentfulStatusCode } from "hono/utils/http-status";
 import type { AuditEventType, AuditStore } from "../audit";
 import type { AppVariables } from "../auth/guards";
 import { PAGE_LIMITS, PageError } from "./errors";
+import {
+  assertKnowledgeQuery,
+  isTextMime,
+  type KnowledgeStore,
+} from "./knowledge";
 import type { PdfStore } from "./pdf-store";
 import { createReviewRoutes } from "./review-routes";
 import type { PageStore } from "./store";
@@ -20,6 +25,8 @@ export type PageRoutesDeps = {
   pages: PageStore;
   pdf?: PdfStore;
   auditStore?: AuditStore;
+  /** G21: retrieval over pages, PDFs and attachments. Absent leaves `/api/knowledge` unmounted. */
+  knowledge?: KnowledgeStore;
 };
 
 /** Review routes additionally need the space-access check. */
@@ -40,6 +47,51 @@ async function readJson(request: Request): Promise<unknown> {
 export type ErrorContext = {
   json: (body: unknown, status: ContentfulStatusCode) => Response;
 };
+
+/** Index one Space PDF's name, source and form values; best-effort like `indexPage`. */
+async function indexPdf(
+  knowledge: KnowledgeStore | undefined,
+  ownerUserId: string,
+  artifact: import("./pdf-store").ArtifactRecord,
+): Promise<void> {
+  if (!knowledge) return;
+  try {
+    const values = artifact.fields
+      .map((field) => `${field.name}: ${field.value}`)
+      .join("\n");
+    await knowledge.index({
+      ownerUserId,
+      sourceType: "pdf",
+      sourceId: artifact.id,
+      spaceId: artifact.spaceId,
+      title: artifact.name,
+      text: `${artifact.name}\n\n${artifact.source}\n${values}`,
+    });
+  } catch {
+    // The PDF saved; the index catches up on the next write or reindex.
+  }
+}
+
+/** Index one page's current body; best-effort so a retrieval hiccup never fails a save. */
+async function indexPage(
+  knowledge: KnowledgeStore | undefined,
+  ownerUserId: string,
+  page: import("./store").PageRecord,
+): Promise<void> {
+  if (!knowledge) return;
+  try {
+    await knowledge.index({
+      ownerUserId,
+      sourceType: "page",
+      sourceId: page.id,
+      spaceId: page.spaceId,
+      title: page.title,
+      text: `${page.title}\n\n${page.content}`,
+    });
+  } catch {
+    // The page saved; the index catches up on the next save or reindex.
+  }
+}
 
 /**
  * Handles a refusal inside a handler. Hono resolves `onError` of the sub-app that
@@ -83,7 +135,7 @@ export function createPageRoutes(
   deps: PageRoutesDeps,
   requireUser: MiddlewareHandler<{ Variables: AppVariables }>,
 ) {
-  const { pages, pdf, auditStore } = deps;
+  const { pages, pdf, auditStore, knowledge } = deps;
   const app = new Hono<{ Variables: AppVariables }>();
   app.use("*", requireUser);
 
@@ -186,6 +238,7 @@ export function createPageRoutes(
         context.req.param("spaceId"),
         await readJson(context.req.raw),
       );
+      await indexPage(knowledge, actor, page);
       await audit(actor, "page.created", "page", page.id, {
         spaceId: page.spaceId,
         title: page.title,
@@ -214,6 +267,7 @@ export function createPageRoutes(
         context.req.param("id"),
         await readJson(context.req.raw),
       );
+      await indexPage(knowledge, actor, page);
       await audit(actor, "page.updated", "page", page.id, {
         spaceId: page.spaceId,
         revision: page.revision,
@@ -230,6 +284,7 @@ export function createPageRoutes(
       const deleted = await pages.delete(actor, spaceId, id);
       if (!deleted)
         return context.json(jsonError("Page not found in this Space."), 404);
+      await knowledge?.remove("page", id);
       await audit(actor, "page.deleted", "page", id, { spaceId });
       return context.json({ ok: true });
     }),
@@ -266,6 +321,7 @@ export function createPageRoutes(
         file.name || "document.pdf",
         bytes,
       );
+      await indexPdf(knowledge, actor, artifact);
       await audit(actor, "document.uploaded", "document", artifact.id, {
         spaceId,
         pageCount: artifact.pageCount,
@@ -319,6 +375,7 @@ export function createPageRoutes(
         body.fields as Record<string, unknown>,
         typeof body.operationKey === "string" ? body.operationKey : undefined,
       );
+      await indexPdf(knowledge, actor, result.artifact);
       await audit(actor, "document.filled", "document", result.artifact.id, {
         spaceId,
         parentId: id,
@@ -349,6 +406,62 @@ export function createPageRoutes(
 }
 
 /**
+ * Knowledge base routes (G21), mounted at `/api/knowledge`:
+ *   GET  /api/knowledge/search?q=&spaceId=&limit=  → { hits }
+ *   GET  /api/knowledge/stats                      → { stats }
+ *   POST /api/knowledge/reindex                    → { indexed }
+ */
+export function createKnowledgeRoutes(
+  deps: { knowledge: KnowledgeStore; auditStore?: AuditStore },
+  requireUser: MiddlewareHandler<{ Variables: AppVariables }>,
+) {
+  const { knowledge, auditStore } = deps;
+  const app = new Hono<{ Variables: AppVariables }>();
+  app.use("*", requireUser);
+
+  app.get("/search", (context) =>
+    guard(context, async () => {
+      const actor = context.var.actor.id;
+      const query = assertKnowledgeQuery(context.req.query("q") ?? "");
+      const spaceId = context.req.query("spaceId") || undefined;
+      const limitRaw = context.req.query("limit");
+      const limit = limitRaw ? Number(limitRaw) : undefined;
+      const hits = await knowledge.search(actor, query, {
+        ...(spaceId ? { spaceId } : {}),
+        ...(limit && Number.isFinite(limit) ? { limit } : {}),
+      });
+      return context.json({ hits });
+    }),
+  );
+
+  app.get("/stats", (context) =>
+    guard(context, async () => {
+      const stats = await knowledge.stats(context.var.actor.id);
+      return context.json({ stats });
+    }),
+  );
+
+  app.post("/reindex", (context) =>
+    guard(context, async () => {
+      const actor = context.var.actor.id;
+      const indexed = await knowledge.reindexOwner(actor);
+      if (auditStore)
+        await auditStore.insert({
+          eventType: "configuration.changed",
+          targetType: "knowledge",
+          targetId: actor,
+          actorUserId: actor,
+          payload: { change: "knowledge_reindexed", indexed },
+        });
+      return context.json({ indexed });
+    }),
+  );
+
+  app.onError((error, context) => pageRoutesError(error, context));
+  return app;
+}
+
+/**
  * Canonical `/api/pages/:id` surface plus the review endpoints (08 §7: canonical
  * `/api/pages`). Pages are addressed directly here; the space-scoped list/create
  * routes live on `/api/spaces`.
@@ -357,7 +470,7 @@ export function createCanonicalPageRoutes(
   deps: CanonicalPageRoutesDeps,
   requireUser: MiddlewareHandler<{ Variables: AppVariables }>,
 ) {
-  const { pages, auditStore } = deps;
+  const { pages, auditStore, knowledge } = deps;
   const app = new Hono<{ Variables: AppVariables }>();
   app.use("*", requireUser);
   // Review endpoints share this mount: `/api/pages/:threadId/reviewed-page`.
@@ -384,6 +497,7 @@ export function createCanonicalPageRoutes(
         context.req.param("id"),
         await readJson(context.req.raw),
       );
+      await indexPage(knowledge, actor, page);
       if (auditStore)
         await auditStore.insert({
           eventType: "page.updated",
@@ -405,6 +519,7 @@ export function createCanonicalPageRoutes(
       const deleted = await pages.delete(actor, spaceId, id);
       if (!deleted)
         return context.json(jsonError("Page not found in this Space."), 404);
+      await knowledge?.remove("page", id);
       if (auditStore)
         await auditStore.insert({
           eventType: "page.deleted",
@@ -421,4 +536,5 @@ export function createCanonicalPageRoutes(
   return app;
 }
 
-export { PAGE_LIMITS };
+/** Re-exported so app.ts can wire the knowledge mount from one import site. */
+export { isTextMime, PAGE_LIMITS };

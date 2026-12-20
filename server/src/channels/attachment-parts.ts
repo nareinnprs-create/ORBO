@@ -479,6 +479,33 @@ async function resolvePart(
     };
   }
 
+  /*
+   * G33: a video is stored whole and shown to the person as a player, but it is NOT inlined into
+   * the model run — no provider this deployment targets takes video frames, and base64-ing tens of
+   * megabytes into a turn is the heap exhaustion `MAX_INLINED_BYTES_PER_RUN` exists to prevent.
+   * The model gets a text note naming the file, and the budget is charged for the stored bytes so
+   * a message full of videos cannot blow past it either.
+   */
+  if (kind === "video") {
+    if (budget) {
+      if (attachment.bytes.length > budget.remaining) {
+        if (onMissing === "note") {
+          budget.remaining = 0;
+          return notIncludedNote(part, id);
+        }
+        tooMuchToInline(part, id, budget.limit);
+      }
+      budget.remaining = Math.max(
+        0,
+        budget.remaining - attachment.bytes.length,
+      );
+    }
+    return {
+      type: "text",
+      text: `Attached video "${attachment.name}" (${attachment.mimeType}, ${Math.round(attachment.bytes.length / (1024 * 1024))} MB). The video is not shown to the model; refer to it by name and ask the person what they want done with it.`,
+    };
+  }
+
   if (kind !== "image") return unreadableNote(part, id, attachment.mimeType);
 
   /*

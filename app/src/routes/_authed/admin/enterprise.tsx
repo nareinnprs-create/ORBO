@@ -15,6 +15,7 @@ import {
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import { useId, useState } from "react";
+import { EnterpriseBillingSection } from "@/components/admin/enterprise-billing";
 import {
   PageEmpty,
   PageRows,
@@ -151,6 +152,7 @@ function EnterprisePage() {
           saving={setCapability.isPending || setSetting.isPending}
         />
       )}
+      <EnterpriseBillingSection />
     </PageShell>
   );
 }

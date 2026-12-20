@@ -3,6 +3,7 @@ import {
   boolean,
   check,
   index,
+  integer,
   pgTable,
   text,
   timestamp,
@@ -31,11 +32,21 @@ export const approvalPreferences = pgTable(
       .$type<HostCommandPolicy>()
       .notNull()
       .default("ask"),
+    /**
+     * G12: safety sampling on outbound sends. Every Nth send (or approval) is auto-reviewed even
+     * when no rule asks, so a Bot's outgoing mail and Slack messages are checked at a fixed rate.
+     * 0 switches sampling off.
+     */
+    sendSampleRate: integer("send_sample_rate").notNull().default(0),
   },
   (table) => [
     check(
       "approval_preferences_host_commands_check",
       sql`${table.hostCommands} IN ('ask', 'allow', 'never')`,
+    ),
+    check(
+      "approval_preferences_send_sample_rate_check",
+      sql`${table.sendSampleRate} >= 0`,
     ),
   ],
 );

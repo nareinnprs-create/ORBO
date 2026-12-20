@@ -111,6 +111,10 @@ export function SuggestionsInbox({
                   <ItemDescription className="line-clamp-none">
                     {botName(suggestion.agentId)} ·{" "}
                     {new Date(suggestion.createdAt).toLocaleString()}
+                    {suggestion.snoozedUntil &&
+                    Date.parse(suggestion.snoozedUntil) > Date.now()
+                      ? ` · Snoozed until ${new Date(suggestion.snoozedUntil).toLocaleString()}`
+                      : ""}
                     {suggestion.sourceApp || suggestion.sourceLink ? (
                       <>
                         {" · "}From {suggestion.sourceApp ?? "a connected app"}
@@ -140,6 +144,20 @@ export function SuggestionsInbox({
                         }
                       >
                         Start as task
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={act.isPending}
+                        onClick={() =>
+                          act.mutate({
+                            id: suggestion.id,
+                            action: "snooze",
+                            hours: 24,
+                          })
+                        }
+                      >
+                        Snooze a day
                       </Button>
                       <Button
                         size="sm"

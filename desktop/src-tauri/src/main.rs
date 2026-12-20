@@ -12,9 +12,9 @@ mod desktop_telemetry;
 mod test_support;
 
 use orbo_desktop_lib::{
-    acquire, deployment, deployment_release, engine, env as orbo_env, guard, harness, host_access,
-    install, preparation, problem::Problem, provider, pull_metrics, quiet, stack, supervise,
-    telemetry, tray, windows as win,
+    acquire, always_on, deployment, deployment_release, engine, env as orbo_env, guard, harness,
+    host_access, imessage, install, presence, preparation, problem::Problem, provider, pull_metrics,
+    quiet, stack, supervise, telemetry, tray, windows as win,
 };
 
 const QUIT_CLEANUP_NOTICE_FILE: &str = ".orbo-quit-cleanup-notice";
@@ -111,6 +111,10 @@ struct RecoveryRequired {
     generation: u64,
     connection: Option<orbo_desktop_lib::problem::Connection>,
 }
+
+/// G30: the always-on presence loop's stop flag, managed on the app so the exit handler can end
+/// the loop when the app is quitting.
+struct PresenceStop(std::sync::Arc<std::sync::atomic::AtomicBool>);
 
 /// Callers serialize eligibility and any navigation with `startup`. A failed Start may advance
 /// the host generation while reclaiming survivors; that does not resolve their recovery state.
@@ -2753,6 +2757,13 @@ async fn ask_the_bot<R: tauri::Runtime>(
     result
 }
 
+/// G36: the macOS Messages hook. Runs `osascript` on macOS only; every other platform answers
+/// `available: false, sent: false` without spawning anything (see `orbo_desktop_lib::imessage`).
+#[tauri::command]
+fn imessage_send(handle: String, text: String) -> imessage::IMessageResult {
+    imessage::send(&handle, &text)
+}
+
 async fn ask_the_bot_inner(root: PathBuf, question: String) -> Result<String, Problem> {
     // The addresses come from the file and the token from the credential store, which is where
     // this run put it. Asked for together, because one without the other cannot ask anything.
@@ -3837,6 +3848,8 @@ fn main() {
             finish_organization_sign_in,
             cancel_organization_sign_in,
             ask_the_bot,
+            // G36: the macOS Messages hook; answers `available: false` on every other platform.
+            imessage_send,
         ])
         // A packaged application is not a browser tab. Left alone, WebView2 answers a right-click
         // with Back, Refresh, Save as and Print: Back walks the window out of ORBO with nothing
@@ -3891,6 +3904,72 @@ fn main() {
                 .tooltip("ORBO")
                 .menu(&menu)
                 .build(app)?;
+
+            /*
+             * G30 always-on presence: while the app sits in the tray, a background loop probes the
+             * local server and keeps the tray tooltip honest ("ORBO · running/stopped/unreachable").
+             * Stopped is read from the shell's own stopped flag, so a deliberate Stop is not
+             * reported as a dead stack. The loop ends when the app exits.
+             */
+            let presence_app = app.handle().clone();
+            let presence_stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let presence_state = std::sync::Arc::clone(&presence_stop);
+            // G41: the app-usage context the tray tooltip's second line reports (visible time and
+            // turns this session). It starts visible: setup is running in front of the person.
+            let usage_for_loop = std::sync::Arc::new(std::sync::Mutex::new({
+                let mut context = always_on::UsageContext::new();
+                context.mark_visible(std::time::Instant::now());
+                context
+            }));
+            std::thread::spawn(move || {
+                presence::run_presence_loop(
+                    presence_state,
+                    || {
+                        let stopped_by_person = presence_app
+                            .state::<Shell>()
+                            .stopped_in_session
+                            .load(std::sync::atomic::Ordering::SeqCst);
+                        let answered = if stopped_by_person {
+                            false
+                        } else {
+                            ports_for_shell(&presence_app)
+                                .ok()
+                                .map(|ports| {
+                                    let url = format!("http://127.0.0.1:{}/health", ports.app);
+                                    reqwest::blocking::Client::builder()
+                                        .timeout(std::time::Duration::from_secs(2))
+                                        .build()
+                                        .ok()
+                                        .and_then(|client| client.get(url).send().ok())
+                                        .is_some_and(|response| response.status().is_success())
+                                })
+                                .unwrap_or(false)
+                        };
+                        presence::ProbeResult {
+                            answered,
+                            stopped_by_person,
+                        }
+                    },
+                    |presence| {
+                        if let Some(tray) = presence_app.tray_by_id("orbo") {
+                            let line = match usage_for_loop.lock() {
+                                Ok(context) => {
+                                    always_on::usage_line(context.snapshot(std::time::Instant::now()))
+                                }
+                                Err(_) => presence.label().to_string(),
+                            };
+                            let _ = tray.set_tooltip(Some(&format!(
+                                "{} - {}",
+                                presence.label(),
+                                line
+                            )));
+                        }
+                    },
+                    std::thread::sleep,
+                    None,
+                );
+            });
+            app.manage(PresenceStop(presence_stop));
 
             // The same three items on the window itself, because the tray cannot be relied on and
             // Stop lives nowhere else.
@@ -3966,6 +4045,12 @@ fn main() {
                         || api.prevent_exit(),
                         move || {
                             desktop_telemetry::shutdown(&cleaning_app);
+                            // G30: end the always-on presence loop with the app.
+                            if let Some(presence) = cleaning_app.try_state::<PresenceStop>() {
+                                presence
+                                    .0
+                                    .store(true, std::sync::atomic::Ordering::SeqCst);
+                            }
                             let shell = cleaning_app.state::<Shell>();
                             exit_cleanup_with(
                                 &shell,

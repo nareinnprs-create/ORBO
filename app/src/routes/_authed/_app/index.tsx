@@ -4,6 +4,7 @@ import { useState } from "react";
 import { AgentCard } from "@/components/agents/agent-card";
 import { Composer, toAgentOptions } from "@/components/channels/composer";
 import { StarterPrompts } from "@/components/channels/starter-prompts";
+import { SurveyPrompt } from "@/components/feedback/survey-prompt";
 import { SidebarToggleBar } from "@/components/layout/sidebar-toggle";
 import {
   Carousel,
@@ -116,6 +117,8 @@ function RouteComponent() {
            * sentence is in the composer (typed or picked) they have done their job.
            */}
           {starter === null ? <StarterPrompts onPick={setStarter} /> : null}
+          {/* G42: the periodic pulse survey, shown only while the server's cooldown allows it. */}
+          <SurveyPrompt />
           {error ? (
             <p
               className="mt-2 w-full max-w-2xl text-sm text-destructive"

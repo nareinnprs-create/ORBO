@@ -21,6 +21,8 @@
  * A second half-right copy grown next to it is the duplicated firing mechanism #235 exists to
  * prevent.
  */
+
+import type { AutomationHealthStore } from "../parity/automation";
 import { DEFAULT_MAX_ATTEMPTS, type WorkQueue } from "../work/queue";
 import { RoutineRefusedError, type RoutineStore } from "./store";
 
@@ -86,6 +88,13 @@ export type RoutineSweepOptions = {
   /** How late a firing may be and still be offered. Default ten minutes; see the policy below. */
   graceMs?: number;
   now?: () => Date;
+  /**
+   * G31 backoff: when present, a due routine whose automation health shows consecutive failures
+   * waits `backoffMinutes` past its scheduled moment before it is offered; while the wait is
+   * running the firing is skipped, not lost — the next pass after the delay offers it. Absent
+   * leaves the sweep firing everything due, exactly as before.
+   */
+  automationHealth?: Pick<AutomationHealthStore, "get">;
 };
 
 /**
@@ -178,6 +187,28 @@ export async function offerDueRoutines(
        * which stamps are worth firing, and where a stale clock should land, are this file's policy.
        */
       const lateBy = now.getTime() - routine.nextRunAt.getTime();
+      /*
+       * G31 backoff: a routine that has been failing waits `backoffMinutes` after the occurrence
+       * it is due for. The wait is measured against the same grace window, so a backoff shorter
+       * than the grace still fires late, and a backoff longer than it holds the firing back rather
+       * than dropping it — the offer and the CAS below only happen once the wait has passed.
+       */
+      const health = options.automationHealth
+        ? await options.automationHealth.get(routine.id).catch(() => null)
+        : null;
+      const backoffMs = (health?.backoffMinutes ?? 0) * 60_000;
+      if (backoffMs > 0 && lateBy <= graceMs && lateBy < backoffMs) {
+        // The occurrence is current but still inside the backoff wait after failures: skip this
+        // offer. The routine's next occurrence will be offered once the wait has passed.
+        console.info(
+          JSON.stringify({
+            type: "automation-backoff-deferred",
+            routineId: routine.id,
+            backoffMinutes: health?.backoffMinutes,
+          }),
+        );
+        continue;
+      }
       if (lateBy <= graceMs) {
         /*
          * OFFERED BEFORE THE CLOCK MOVES. A crash between the two leaves the stamp where it was, so

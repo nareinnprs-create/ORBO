@@ -6,14 +6,16 @@
 
 import { oneLine } from "../channels/text";
 import { chatCompletionsUrl } from "../routing/model";
+import { type MemoryIntent, parseIntents } from "./intents";
 
 /** Rules, not an example: a model copies an example's wording as readily as its shape. */
 const INSTRUCTION = [
-  "You remember facts about a person, for a personal memory the person later reviews.",
-  "Read the conversation and answer with the durable facts it reveals: preferences, standing decisions, background, ongoing work, people and things that matter to them.",
+  "You build a user-intent memory for a personal assistant the person later reviews.",
+  "Read the conversation and answer with the intents it reveals: corrections the person made to a Bot, standing preferences, background, ongoing work, people and things that matter to them.",
+  "Each intent is one object: `kind` is one of correction, preference, autonomy, profile, fact; `statement` is one short third-person sentence; `evidence` is a short verbatim quote of what the person actually said; `occurrences` is how many separate places in this conversation say it.",
+  "A correction is the person telling the Bot it did something wrong or should do it differently. Count repeated corrections separately, and when a correction is about acting without asking or asking first, give it kind autonomy and `autonomy` either proactive or confirm.",
   "Leave out anything already stale or trivially temporary, and leave out the conversation's scaffolding (greetings, small talk, your own suggestions).",
-  "Write each fact as one short third-person sentence from the person's point of view, e.g. 'The person files expenses on Fridays'.",
-  "Answer with JSON only: an object with one key `facts`, a possibly empty array of strings.",
+  "Answer with JSON only: an object with one key `intents`, a possibly empty array of those objects.",
 ].join(" ");
 
 export type MemoryMinerOptions = {
@@ -31,11 +33,16 @@ export type MemoryMinerOptions = {
 /** The raw facts, as the model said them. Filtering and capping are the sweep's job. */
 export type MemoryMiner = (excerpt: string) => Promise<string[] | null>;
 
+/** The structured intents, before the evidence standard is applied by the sweep. */
+export type MemoryIntentMiner = (
+  excerpt: string,
+) => Promise<MemoryIntent[] | null>;
+
 /** No key resolves to null and is not retried; a provider error throws, so the queue retries it. */
 export function createMemoryMiner(options: MemoryMinerOptions) {
   const call = options.fetchImpl ?? fetch;
 
-  return async (excerpt: string): Promise<string[] | null> => {
+  const ask = async (excerpt: string): Promise<string | null> => {
     const apiKey = await options.resolveApiKey();
     if (!apiKey) return null;
 
@@ -73,8 +80,22 @@ export function createMemoryMiner(options: MemoryMinerOptions) {
     };
     const content = body.choices?.[0]?.message?.content;
     if (typeof content !== "string") return null;
+    return content;
+  };
+
+  const mine = async (excerpt: string): Promise<string[] | null> => {
+    const content = await ask(excerpt);
+    if (content === null) return null;
     return parseFacts(content);
   };
+
+  const mineIntents: MemoryIntentMiner = async (excerpt) => {
+    const content = await ask(excerpt);
+    if (content === null) return null;
+    return parseIntents(content);
+  };
+
+  return Object.assign(mine, { intents: mineIntents });
 }
 
 /**

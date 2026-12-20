@@ -113,6 +113,16 @@ export type PageStore = {
     ownerUserId: string,
     threadId: string,
   ) => Promise<PageRecord | null>;
+  /**
+   * G21/G22: every page the person owns, across their spaces, for knowledge indexing
+   * and for the agent's page search. Owner-scoped in the join, not filtered after.
+   */
+  listOwnedPages: (ownerUserId: string) => Promise<PageRecord[]>;
+  /**
+   * G21/G22: resolve a page the person owns from its id alone (no space id needed), for
+   * agent tools that hold a page id from a search hit or a thread. Null when not theirs.
+   */
+  getOwnedPage: (ownerUserId: string, id: string) => Promise<PageRecord | null>;
 };
 
 function pageRecord(row: typeof pages.$inferSelect): PageRecord {
@@ -531,6 +541,24 @@ export function createPageStore(database: Database): PageStore {
           ),
         )
         .orderBy(desc(pages.updatedAt), desc(pages.id))
+        .limit(1);
+      return row ? pageRecord(row) : null;
+    },
+
+    async listOwnedPages(ownerUserId) {
+      const rows = await database
+        .select()
+        .from(pages)
+        .where(eq(pages.ownerUserId, ownerUserId))
+        .orderBy(desc(pages.updatedAt), desc(pages.id));
+      return rows.map(pageRecord);
+    },
+
+    async getOwnedPage(ownerUserId, id) {
+      const [row] = await database
+        .select()
+        .from(pages)
+        .where(and(eq(pages.id, id), eq(pages.ownerUserId, ownerUserId)))
         .limit(1);
       return row ? pageRecord(row) : null;
     },

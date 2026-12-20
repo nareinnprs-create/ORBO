@@ -13,10 +13,24 @@
 import { randomUUID } from "node:crypto";
 import { and, eq, gte, sql } from "drizzle-orm";
 import type { Database } from "../db/client";
-import { botSends } from "../db/schema/sends";
+import { botSendActions, botSends } from "../db/schema/sends";
 
 /** The kind of a send, the same vocabulary the table's check constraint holds. */
-export type SendKind = "email" | "slack";
+export type SendKind =
+  | "email"
+  | "slack"
+  | "phone"
+  | "imessage"
+  | "gmail"
+  | "outlook";
+
+/** The kind of a durable first-party send action (G25), as `bot_send_actions.kind` holds it. */
+export type SendActionKind =
+  | "phone_call"
+  | "imessage"
+  | "gmail"
+  | "outlook"
+  | "slack_schedule";
 
 export function createSendsStore(database: Database) {
   return {
@@ -56,6 +70,60 @@ export function createSendsStore(database: Database) {
         target: input.target.slice(0, 500),
         providerId: input.providerId?.slice(0, 500) ?? null,
       });
+    },
+    /**
+     * Open a durable action row before the provider is asked (G25). A crash mid-call leaves the
+     * row `pending` rather than losing the fact that a send was attempted.
+     */
+    async startAction(input: {
+      ownerUserId: string;
+      agentId: string;
+      kind: SendActionKind;
+      target: string;
+      scheduledFor?: Date | null;
+      summary?: string | null;
+    }): Promise<{ id: string }> {
+      const id = randomUUID();
+      await database.insert(botSendActions).values({
+        id,
+        ownerUserId: input.ownerUserId,
+        agentId: input.agentId,
+        kind: input.kind,
+        target: input.target.slice(0, 500),
+        status: "pending",
+        scheduledFor: input.scheduledFor ?? null,
+        summary: input.summary?.slice(0, 300) ?? null,
+        error: null,
+      });
+      return { id };
+    },
+    /** Move an action row to its outcome. Written after the provider answered. */
+    async finishAction(
+      id: string,
+      outcome: {
+        status: "sent" | "scheduled" | "failed";
+        providerId?: string | null;
+        error?: string | null;
+      },
+    ): Promise<void> {
+      await database
+        .update(botSendActions)
+        .set({
+          status: outcome.status,
+          providerId: outcome.providerId?.slice(0, 500) ?? null,
+          error: outcome.error?.slice(0, 400) ?? null,
+          updatedAt: new Date(),
+        })
+        .where(eq(botSendActions.id, id));
+    },
+    /** The recent actions for one person, newest first — the read behind any send history UI. */
+    async listActions(ownerUserId: string, limit = 50) {
+      return database
+        .select()
+        .from(botSendActions)
+        .where(eq(botSendActions.ownerUserId, ownerUserId))
+        .orderBy(sql`${botSendActions.createdAt} desc`)
+        .limit(Math.min(200, Math.max(1, limit)));
     },
   };
 }

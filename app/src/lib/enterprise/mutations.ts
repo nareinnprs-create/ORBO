@@ -50,6 +50,103 @@ export function setEnterpriseSettingMutationOptions(queryClient: QueryClient) {
   });
 }
 
+/** G37: set the organization's seat count. */
+export function setSeatsMutationOptions(queryClient: QueryClient) {
+  return mutationOptions({
+    mutationFn: async (seats: number) => {
+      await client("/api/admin/enterprise/seats", {
+        method: "PUT",
+        body: { subjectKind: "org", subjectId: "", seats },
+        fallback: FALLBACK,
+      });
+    },
+    onSuccess: () => invalidateEnterprise(queryClient),
+  });
+}
+
+/** G37: set (or clear, with null) the organization's spend cap in micro-dollars. */
+export function setSpendCapMutationOptions(queryClient: QueryClient) {
+  return mutationOptions({
+    mutationFn: async (limitMicros: number | null) => {
+      await client("/api/admin/enterprise/spend-caps", {
+        method: "PUT",
+        body: { subjectKind: "org", subjectId: "", limitMicros },
+        fallback: FALLBACK,
+      });
+    },
+    onSuccess: () => invalidateEnterprise(queryClient),
+  });
+}
+
+/** G37: grant a trial (seats and an optional spend ceiling) for a number of days. */
+export function grantTrialMutationOptions(queryClient: QueryClient) {
+  return mutationOptions({
+    mutationFn: async (variables: {
+      seats: number;
+      spendLimitMicros: number | null;
+      days: number;
+    }) => {
+      await client("/api/admin/enterprise/trials", {
+        method: "POST",
+        body: { subjectKind: "org", subjectId: "", ...variables },
+        fallback: FALLBACK,
+      });
+    },
+    onSuccess: () => invalidateEnterprise(queryClient),
+  });
+}
+
+/** G38: toggle a public-share / team-features policy. */
+export function setOrgPolicyMutationOptions(queryClient: QueryClient) {
+  return mutationOptions({
+    mutationFn: async (variables: {
+      key: "publicShareRestricted" | "enterpriseTeamFeatures";
+      value: boolean;
+    }) => {
+      await client("/api/admin/enterprise/org-controls", {
+        method: "PUT",
+        body: variables,
+        fallback: FALLBACK,
+      });
+    },
+    onSuccess: () => invalidateEnterprise(queryClient),
+  });
+}
+
+/** G38: create a service account; the token is returned once and shown to the admin. */
+export function createServiceAccountMutationOptions(queryClient: QueryClient) {
+  return mutationOptions({
+    mutationFn: async (variables: { name: string; scopes: string[] }) => {
+      const response = await client("/api/admin/enterprise/service-accounts", {
+        method: "POST",
+        body: variables,
+        fallback: FALLBACK,
+      });
+      return (await response.json()) as {
+        token: string;
+        account: { id: string };
+      };
+    },
+    onSuccess: () => invalidateEnterprise(queryClient),
+  });
+}
+
+/** G38: enable or disable a service account. */
+export function setServiceAccountEnabledMutationOptions(
+  queryClient: QueryClient,
+) {
+  return mutationOptions({
+    mutationFn: async (variables: { id: string; enabled: boolean }) => {
+      await client(`/api/admin/enterprise/service-accounts/${variables.id}`, {
+        method: "PATCH",
+        body: { enabled: variables.enabled },
+        fallback: FALLBACK,
+      });
+    },
+    onSuccess: () => invalidateEnterprise(queryClient),
+  });
+}
+
 export function setNetworkPolicyMutationOptions(queryClient: QueryClient) {
   return mutationOptions({
     mutationFn: async (variables: {

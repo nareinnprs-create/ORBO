@@ -358,7 +358,8 @@ describe("the body limit in front of the upload route", () => {
     // parse threw and the person saw the generic "Could not upload" with no reason in it.
     const body = JSON.parse(text) as { error?: string };
     expect(typeof body.error).toBe("string");
-    expect(body.error).toContain("8MB");
+    // The ceiling follows the largest inline file (an inline video, 36MB since G33).
+    expect(body.error).toContain("36MB");
     expect(await rowsIn(channelId)).toEqual([]);
   });
 });

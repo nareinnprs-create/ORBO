@@ -1,6 +1,7 @@
 import {
   ACCEPTED_IMAGE_MIME,
   ACCEPTED_TEXT_MIME,
+  ACCEPTED_VIDEO_MIME,
   mediaTypeOf,
   namesNoFormat,
 } from "../../../shared/attachments";
@@ -58,6 +59,33 @@ function sniffImageType(bytes: Uint8Array): string | null {
     hasSignature(bytes, [0x57, 0x45, 0x42, 0x50], 8)
   ) {
     return "image/webp";
+  }
+  return null;
+}
+
+/**
+ * G33: video signatures, sniffed the same way images are. MP4/QuickTime/MKV share the ISO BMFF
+ * `ftyp` box at offset 4; WebM is EBML (`1A 45 DF A3`) with a `webm` DocType; AVI is RIFF + `AVI `.
+ * The bytes decide, so a `.mp4` that is really text is stored as text and refused as video, and
+ * an executable claiming `video/mp4` never becomes a video row.
+ */
+function sniffVideoType(bytes: Uint8Array): string | null {
+  if (hasSignature(bytes, [0x1a, 0x45, 0xdf, 0xa3])) return "video/webm";
+  if (
+    hasSignature(bytes, [0x52, 0x49, 0x46, 0x46]) &&
+    hasSignature(bytes, [0x41, 0x56, 0x49, 0x20], 8)
+  )
+    return "video/x-msvideo";
+  if (bytes.length >= 12 && hasSignature(bytes, [0x66, 0x74, 0x79, 0x70], 4)) {
+    // `ftyp` brand at offset 8: `qt  ` is QuickTime, `matroska` never appears here.
+    const brand = String.fromCharCode(
+      bytes[8] ?? 0,
+      bytes[9] ?? 0,
+      bytes[10] ?? 0,
+      bytes[11] ?? 0,
+    );
+    if (brand === "qt  ") return "video/quicktime";
+    return "video/mp4";
   }
   return null;
 }
@@ -143,6 +171,9 @@ export function sniffMimeType(bytes: Uint8Array, claimed: string): string {
   const sniffedImage = sniffImageType(bytes);
   if (sniffedImage) return sniffedImage;
 
+  const sniffedVideo = sniffVideoType(bytes);
+  if (sniffedVideo) return sniffedVideo;
+
   /*
    * `mediaTypeOf`, NOT A LOCAL COPY OF WHAT IT DOES.
    *
@@ -212,6 +243,12 @@ export function sniffMimeType(bytes: Uint8Array, claimed: string): string {
    * failure, which is the right direction for this to break in.
    */
   if ((ACCEPTED_IMAGE_MIME as readonly string[]).includes(normalizedClaim)) {
+    return "application/octet-stream";
+  }
+
+  // G33: an accepted video claim must be corroborated by a video signature, the same way images
+  // are — otherwise any bytes could be stored and served from this origin as `video/mp4`.
+  if ((ACCEPTED_VIDEO_MIME as readonly string[]).includes(normalizedClaim)) {
     return "application/octet-stream";
   }
 

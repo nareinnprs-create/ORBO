@@ -2620,7 +2620,8 @@ describe("the upload route's body limit", () => {
     // The refusal has to be `{ error }` or the composer shows "Could not upload ..." and the person
     // never learns that the file was simply too big.
     const body = (await response.json()) as { error?: string };
-    expect(body.error).toContain("8MB");
+    // G33: the door is sized over the largest file it accepts, which is now a 36 MB inline video.
+    expect(body.error).toContain("36MB");
     // Scoped to this test's own channel: a global row count would collide with the sweeper test,
     // which deletes across the whole shared database.
     const rows = await db

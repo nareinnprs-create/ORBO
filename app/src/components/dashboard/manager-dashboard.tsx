@@ -10,7 +10,7 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { Fragment } from "react";
+import { Fragment, useState } from "react";
 import { AbstractAvatar } from "@/components/agents/abstract-avatar";
 import {
   attentionSummary,
@@ -22,6 +22,7 @@ import {
   PageSection,
 } from "@/components/layout/page-shell";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import {
   Item,
   ItemActions,
@@ -31,7 +32,7 @@ import {
   ItemTitle,
 } from "@/components/ui/item";
 import { Separator } from "@/components/ui/separator";
-import { EmptyState } from "@/components/ui/states";
+import { EmptyState, ErrorState } from "@/components/ui/states";
 import { type AgentProfile, agentListQueryOptions } from "@/lib/agents/queries";
 import { currentUserQueryOptions } from "@/lib/auth/queries";
 import {
@@ -42,6 +43,13 @@ import {
   type ChannelSummary,
   channelListQueryOptions,
 } from "@/lib/channels/queries";
+import {
+  formatMicros,
+  mySpendQueryOptions,
+  myUsageQueryOptions,
+} from "@/lib/enterprise/billing";
+import { interjectRunMutationOptions } from "@/lib/parity/mutations";
+import { dashboardQueryOptions } from "@/lib/parity/queries";
 import {
   changeProactiveSettingMutationOptions,
   type ProactiveSetting,
@@ -63,6 +71,14 @@ export function ManagerDashboard() {
   const attention = useQuery(botAttentionQueryOptions());
   const proactive = useQuery(proactiveSettingsQueryOptions());
   const currentUser = useQuery(currentUserQueryOptions());
+  // G4: running agents and the concurrency cap, from the multi-agent dashboard route.
+  const queryClient = useQueryClient();
+  const running = useQuery(dashboardQueryOptions());
+  const usage = useQuery(myUsageQueryOptions);
+  const spend = useQuery(mySpendQueryOptions);
+  const [interjectFor, setInterjectFor] = useState<string | null>(null);
+  const [interjectText, setInterjectText] = useState("");
+  const interject = useMutation(interjectRunMutationOptions(queryClient));
   // Same options the sidebar reads, so the socket that keeps it live is the one it opened.
   const channels = useInfiniteQuery(channelListQueryOptions());
 
@@ -91,6 +107,93 @@ export function ManagerDashboard() {
 
   return (
     <>
+      <PageSection
+        description="Agents holding a run slot right now, and a way to send them a message mid-run."
+        title="Running agents"
+      >
+        {running.data && running.data.running.length > 0 ? (
+          <PageRows>
+            {running.data.running.map((run, index) => (
+              <Fragment key={run.id}>
+                {index > 0 ? <Separator /> : null}
+                <Item size="sm">
+                  <ItemMedia>
+                    <span
+                      aria-hidden="true"
+                      className="size-1.5 shrink-0 animate-pulse rounded-full bg-diya-rich-teal"
+                    />
+                  </ItemMedia>
+                  <ItemContent>
+                    <ItemTitle>
+                      {run.agentId} · slot {run.slot}
+                    </ItemTitle>
+                    <ItemDescription>
+                      {run.summary || "Working…"} ·{" "}
+                      {relativeTime(run.startedAt)}
+                    </ItemDescription>
+                    {interjectFor === run.id ? (
+                      <div className="mt-2 flex gap-2">
+                        <Input
+                          aria-label="Interject message"
+                          onChange={(event) =>
+                            setInterjectText(event.target.value)
+                          }
+                          placeholder="Send a message mid-run"
+                          value={interjectText}
+                        />
+                        <Button
+                          disabled={
+                            interject.isPending || !interjectText.trim()
+                          }
+                          onClick={() =>
+                            interject.mutate(
+                              {
+                                runId: run.id,
+                                text: interjectText.trim(),
+                                kind: "interject",
+                              },
+                              {
+                                onSuccess: () => {
+                                  setInterjectText("");
+                                  setInterjectFor(null);
+                                },
+                              },
+                            )
+                          }
+                          size="sm"
+                        >
+                          Send
+                        </Button>
+                      </div>
+                    ) : null}
+                  </ItemContent>
+                  <ItemActions>
+                    <Button
+                      onClick={() => {
+                        setInterjectFor(run.id);
+                        setInterjectText("");
+                      }}
+                      size="sm"
+                      variant="ghost"
+                    >
+                      Interject
+                    </Button>
+                  </ItemActions>
+                </Item>
+              </Fragment>
+            ))}
+          </PageRows>
+        ) : (
+          <PageEmpty>
+            Nothing is running right now.
+            {running.data ? ` Up to ${running.data.cap} can run at once.` : ""}
+          </PageEmpty>
+        )}
+        {interject.error ? (
+          <ErrorState>{interject.error.message}</ErrorState>
+        ) : null}
+      </PageSection>
+
       <PageSection
         description="A turn is running in these conversations right now."
         title="Working now"
@@ -199,15 +302,15 @@ export function ManagerDashboard() {
       </PageSection>
 
       <PageSection description="What your Bots spend." title="Usage">
-        {/*
-         * HONEST BY DEFAULT. There is no spend endpoint anywhere in the app's API, so anything
-         * metered here would be invented. When the server grows one, this card is what it replaces.
-         */}
-        <EmptyState
-          description="Spend reporting is not wired up on this deployment yet, so there is nothing to meter. Per-Bot usage will appear here once the server reports it."
-          icon={IconChartBar}
-          title="No usage data yet"
-        />
+        {usage.data ? (
+          <UsageCard spend={spend.data} usage={usage.data} />
+        ) : (
+          <EmptyState
+            description="Spend reporting is not wired up on this deployment yet, so there is nothing to meter. Per-Bot usage will appear here once the server reports it."
+            icon={IconChartBar}
+            title="No usage data yet"
+          />
+        )}
       </PageSection>
 
       {currentUser.data?.role === "admin" ? (
@@ -232,6 +335,88 @@ export function ManagerDashboard() {
         </PageSection>
       ) : null}
     </>
+  );
+}
+
+/** The person's own spend over the window, with the cap bar and the upgrade hint when capped. */
+function UsageCard({
+  usage,
+  spend,
+}: {
+  usage: {
+    days: number;
+    spentMicros: number;
+    calls: number;
+    capMicros: number | null;
+    usedPercent: number | null;
+    trialActive: boolean;
+    upgrade?: { needed: boolean; message: string | null };
+  };
+  spend:
+    | {
+        byBot: { agentId: string; calls: number; costMicros: number }[];
+      }
+    | undefined;
+}) {
+  return (
+    <PageRows>
+      <Item size="sm">
+        <ItemMedia>
+          <IconChartBar className="size-4 text-muted-foreground" />
+        </ItemMedia>
+        <ItemContent>
+          <ItemTitle>
+            {formatMicros(usage.spentMicros)}
+            {usage.capMicros !== null
+              ? ` of ${formatMicros(usage.capMicros)}`
+              : ` over ${usage.days} days`}
+          </ItemTitle>
+          <ItemDescription>
+            {usage.calls} {usage.calls === 1 ? "call" : "calls"}
+            {usage.trialActive ? " · Trial" : ""}
+          </ItemDescription>
+          {usage.capMicros !== null && usage.usedPercent !== null ? (
+            <div
+              aria-label="Usage against your cap"
+              aria-valuemax={100}
+              aria-valuemin={0}
+              aria-valuenow={usage.usedPercent}
+              className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-muted"
+              role="progressbar"
+            >
+              <div
+                className={
+                  usage.upgrade?.needed
+                    ? "h-full rounded-full bg-destructive"
+                    : "h-full rounded-full bg-diya-rich-teal"
+                }
+                style={{ width: `${usage.usedPercent}%` }}
+              />
+            </div>
+          ) : null}
+          {usage.upgrade?.message ? (
+            <p className="mt-2 text-xs text-destructive" role="status">
+              {usage.upgrade.message}
+            </p>
+          ) : null}
+        </ItemContent>
+      </Item>
+      {(spend?.byBot ?? []).map((bot) => (
+        <Item key={bot.agentId} size="sm">
+          <ItemContent>
+            <ItemTitle>{bot.agentId}</ItemTitle>
+            <ItemDescription>
+              {bot.calls} {bot.calls === 1 ? "call" : "calls"}
+            </ItemDescription>
+          </ItemContent>
+          <ItemActions>
+            <span className="text-sm tabular-nums">
+              {formatMicros(bot.costMicros)}
+            </span>
+          </ItemActions>
+        </Item>
+      ))}
+    </PageRows>
   );
 }
 

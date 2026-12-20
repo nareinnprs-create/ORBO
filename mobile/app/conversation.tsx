@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import {
   Alert,
   Button,
+  Pressable,
   RefreshControl,
   ScrollView,
   Switch,
@@ -12,8 +13,20 @@ import {
   View,
 } from "react-native";
 import { api, type Conversation, type TranscriptMessage } from "../src/api";
-import { authClient } from "../src/auth";
-import { card, useAction } from "../src/ui";
+import {
+  attachmentsSupported,
+  createNativePicker,
+  readClipboard,
+  uploadToChannel,
+} from "../src/attachments";
+import { authClient, serverUrl } from "../src/auth";
+import {
+  DictationSession,
+  type DictationState,
+  dictationSupported,
+  transcribeRecording,
+} from "../src/dictation";
+import { card, colors, useAction } from "../src/ui";
 import { useLoad } from "../src/use-load";
 export default function ConversationScreen() {
   const {
@@ -34,6 +47,98 @@ export default function ConversationScreen() {
   const [text, setText] = useState(draft ?? "");
   const [error, setError] = useState("");
   const [sending, setSending] = useState(false);
+  // G43 (F1/F8): attachments staged on this message and the composer's upload group.
+  const [staged, setStaged] = useState<
+    { id: string; name: string; url: string }[]
+  >([]);
+  const [uploadGroup] = useState(() => Crypto.randomUUID());
+  const [uploading, setUploading] = useState(false);
+  const canAttach = attachmentsSupported();
+  /*
+   * G34 (F3 dictation): the same record -> transcribe flow as the web composer. `dictation` is the
+   * session's snapshot; `canDictate` is the deployment's transcription capability and the native
+   * recorder module being present (absent on Expo Go), so the microphone button only appears where
+   * tapping it can work.
+   */
+  const [dictation, setDictation] = useState<DictationState>({
+    phase: "idle",
+    seconds: 0,
+    error: undefined,
+    canRetry: false,
+  });
+  const [dictationSession] = useState(
+    () =>
+      new DictationSession({
+        // The native recorder is resolved lazily; a build without expo-audio never gets here
+        // because the button is hidden (`dictationSupported()` is false).
+        record: async () => {
+          // biome-ignore lint/suspicious/noExplicitAny: optional native module resolved at runtime
+          const audio = (globalThis as any).require?.("expo-audio");
+          if (!audio?.AudioModule) {
+            throw new Error("Dictation is not available in this build.");
+          }
+          const { AudioModule } = audio;
+          const permission =
+            await AudioModule.requestRecordingPermissionsAsync();
+          if (!permission?.granted) {
+            const denied = new Error("Microphone access was denied.");
+            denied.name = "NotAllowedError";
+            throw denied;
+          }
+          await AudioModule.setAudioModeAsync({ allowsRecording: true });
+          await AudioModule.startRecording();
+          return {
+            async finish() {
+              const result = await AudioModule.stopRecording();
+              return {
+                uri: result.uri,
+                mimeType: result.mimeType ?? "audio/mp4",
+                sizeBytes: result.size ?? 0,
+              };
+            },
+            cancel() {
+              void AudioModule.stopRecording().catch(() => undefined);
+            },
+          };
+        },
+        transcribe: async (audio, signal) => {
+          const cookie = await authClient.getCookie();
+          return transcribeRecording({
+            uri: audio.uri,
+            mimeType: audio.mimeType,
+            sizeBytes: audio.sizeBytes,
+            serverUrl,
+            cookie,
+            signal,
+          });
+        },
+        onTranscript: (transcript) => {
+          setText((current) =>
+            current ? `${current} ${transcript}` : transcript,
+          );
+          setDictation({
+            phase: "idle",
+            seconds: 0,
+            error: undefined,
+            canRetry: false,
+          });
+        },
+      }),
+  );
+  const canDictate = dictationSupported();
+  useEffect(() => {
+    const unsubscribe = dictationSession.subscribe(() => {
+      setDictation(dictationSession.getSnapshot());
+    });
+    return () => {
+      unsubscribe();
+      dictationSession.cancel();
+    };
+  }, [dictationSession]);
+  const dictating =
+    dictation.phase === "requesting" ||
+    dictation.phase === "recording" ||
+    dictation.phase === "transcribing";
   // biome-ignore lint/correctness/useExhaustiveDependencies: reload for whoever is signed in now, not the previous person
   const loadChannels = useCallback(
     () =>
@@ -64,18 +169,60 @@ export default function ConversationScreen() {
   const messages = Array.isArray(history.data?.history)
     ? history.data.history
     : history.data?.history.messages;
+  async function attach() {
+    if (uploading || !channelId) return;
+    setUploading(true);
+    setError("");
+    try {
+      const picked = await createNativePicker();
+      if (!picked) return;
+      const uploaded = await uploadToChannel(channelId, uploadGroup, picked);
+      setStaged((current) => [
+        ...current,
+        {
+          id: uploaded.id,
+          name: uploaded.name,
+          url: `/api/attachments/${uploaded.id}`,
+        },
+      ]);
+    } catch (failure) {
+      setError(
+        failure instanceof Error
+          ? failure.message
+          : "Could not attach that file.",
+      );
+    } finally {
+      setUploading(false);
+    }
+  }
+  async function paste() {
+    try {
+      const clip = await readClipboard();
+      if (clip) setText((current) => (current ? `${current} ${clip}` : clip));
+    } catch (failure) {
+      setError(
+        failure instanceof Error
+          ? failure.message
+          : "Could not read the clipboard.",
+      );
+    }
+  }
   async function send() {
-    if (!text.trim() || !agentId || sending) return;
+    const attachmentLine = staged
+      .map((file) => `[${file.name}](${file.url})`)
+      .join(" ");
+    const bodyText = [text.trim(), attachmentLine].filter(Boolean).join("\n");
+    if (!bodyText || !agentId || sending) return;
     setSending(true);
     setError("");
-    const pendingText = text;
     const externalId = Crypto.randomUUID();
     try {
       await api(
         `/api/delivery/conversations/${encodeURIComponent(channelId)}/messages`,
-        { method: "POST", body: { agentId, text: pendingText, externalId } },
+        { method: "POST", body: { agentId, text: bodyText, externalId } },
       );
       setText("");
+      setStaged([]);
       await history.refresh();
     } catch (failure) {
       setError(
@@ -265,6 +412,92 @@ export default function ConversationScreen() {
           maxHeight: 140,
         }}
       />
+      {staged.length > 0 ? (
+        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+          {staged.map((file) => (
+            <Pressable
+              key={file.id}
+              accessibilityRole="button"
+              accessibilityLabel={`Remove attachment ${file.name}`}
+              onPress={() =>
+                setStaged((current) =>
+                  current.filter((entry) => entry.id !== file.id),
+                )
+              }
+              style={{
+                borderWidth: 1,
+                borderColor: colors.border,
+                borderRadius: 16,
+                paddingHorizontal: 10,
+                paddingVertical: 4,
+              }}
+            >
+              <Text style={{ fontSize: 12 }}>{file.name} ×</Text>
+            </Pressable>
+          ))}
+        </View>
+      ) : null}
+      <View style={{ flexDirection: "row", gap: 8, alignItems: "center" }}>
+        {canAttach ? (
+          <Button
+            title={uploading ? "Uploading." : "Attach"}
+            disabled={!conversation?.active || sending || uploading}
+            onPress={() => {
+              void attach();
+            }}
+          />
+        ) : null}
+        <Button
+          title="Paste"
+          disabled={!conversation?.active || sending}
+          onPress={() => {
+            void paste();
+          }}
+        />
+      </View>
+      {canDictate ? (
+        <View style={{ flexDirection: "row", gap: 8, alignItems: "center" }}>
+          <Button
+            title={
+              dictation.phase === "recording"
+                ? `Stop (${dictation.seconds}s)`
+                : dictation.phase === "transcribing"
+                  ? "Transcribing…"
+                  : dictation.phase === "requesting"
+                    ? "Starting…"
+                    : dictation.phase === "error" && dictation.canRetry
+                      ? "Retry transcription"
+                      : "Dictate"
+            }
+            disabled={!conversation?.active || sending}
+            onPress={() => {
+              if (dictation.phase === "recording") {
+                void dictationSession.finish("draft");
+              } else if (dictation.phase === "error" && dictation.canRetry) {
+                void dictationSession.retry();
+              } else if (!dictating) {
+                void dictationSession.start();
+              }
+            }}
+          />
+          {dictating ? (
+            <Button
+              title="Cancel"
+              onPress={() => {
+                dictationSession.cancel();
+              }}
+            />
+          ) : null}
+          {dictation.error ? (
+            <Text
+              accessibilityRole="alert"
+              style={{ color: "#b42318", flex: 1 }}
+            >
+              {dictation.error}
+            </Text>
+          ) : null}
+        </View>
+      ) : null}
       <Button
         title={sending ? "Sending…" : "Send"}
         disabled={!conversation?.active || !agentId || !text.trim() || sending}

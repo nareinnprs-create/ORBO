@@ -69,6 +69,11 @@ export type ActorAgentResolverDependencies = {
   markAttachmentsSentForActor?: (actorId: string) => MarkAttachmentsSent;
   acquireLearnedSkills?: AcquireLearnedSkills;
   loadPersonalMemoryForActor?: (actorId: string) => LoadPersonalMemory;
+  /** G15/G16: the personal profile and latest workspace report every Bot reads. */
+  loadPersonalContextForActor?: (actorId: string) => () => Promise<string>;
+  loadWorkspaceContextForActor?: (actorId: string) => () => Promise<string>;
+  /** Per-server guidance (G24): catalogue note plus deployment custom instructions. */
+  loadServerInstructions?: () => Promise<Record<string, string>>;
 };
 
 /**
@@ -112,6 +117,9 @@ export function createActorAgentResolver(
       deps.markAttachmentsSentForActor?.(actor.id),
       deps.acquireLearnedSkills,
       deps.loadPersonalMemoryForActor?.(actor.id),
+      deps.loadPersonalContextForActor?.(actor.id),
+      deps.loadWorkspaceContextForActor?.(actor.id),
+      deps.loadServerInstructions,
     );
 
   const resolveAgentsForActor = async (actor: AgentActor) =>

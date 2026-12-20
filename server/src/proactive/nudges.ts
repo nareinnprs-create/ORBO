@@ -20,6 +20,8 @@
  *   ORBO_NUDGE_QUIET_START    (default 22 — hour of day, local)
  *   ORBO_NUDGE_QUIET_END      (default 8)
  *   ORBO_NUDGE_TIMEZONE       (IANA name; absent means the deployment's local time)
+ *   ORBO_NUDGE_MAX_PER_VERSION (default 2 — pushes one suggestion may ever get)
+ *   ORBO_NUDGE_SNOOZE_HOURS   (default 24 — how long "snooze" holds a suggestion)
  */
 import { z } from "zod";
 
@@ -32,6 +34,10 @@ export const DEFAULT_NUDGE_MAX_PER_DAY = 3;
 export const DEFAULT_NUDGE_SPACING_HOURS = 48;
 export const DEFAULT_NUDGE_QUIET_START_HOUR = 22;
 export const DEFAULT_NUDGE_QUIET_END_HOUR = 8;
+/** Pushes one suggestion may ever get (first nudge + one re-nudge after a snooze). */
+export const DEFAULT_NUDGE_MAX_PER_VERSION = 2;
+/** How long the owner's snooze holds a suggestion back, in hours. */
+export const DEFAULT_NUDGE_SNOOZE_HOURS = 24;
 
 export type NudgePolicy = {
   /** Per person per day, across every Bot: three pings is already a chatty day. */
@@ -46,7 +52,20 @@ export type NudgePolicy = {
   quietEndHour: number;
   /** IANA time zone for hour-of-day and day boundaries; absent means the deployment's local time. */
   timeZone?: string;
+  /** How many pushes one suggestion may receive across its versions. */
+  maxPerVersion: number;
+  /** Default snooze length when the owner asks to be reminded later without a time. */
+  snoozeHours: number;
 };
+
+/**
+ * The version a suggestion is on: 1 for the first push, one more for each snooze the owner has
+ * already used. A push at version V counts every nudge row at or below V against the per-version
+ * cap, so snoozing buys at most `maxPerVersion - 1` re-nudges and never an unbounded stream.
+ */
+export function nudgeVersion(snoozeCount: number): number {
+  return 1 + Math.max(0, Math.floor(snoozeCount));
+}
 
 const hourOfDayCheck = z.number().int().min(0).max(23);
 void hourOfDayCheck;
@@ -80,6 +99,14 @@ export function nudgePolicyFromEnv(
     quietEndHour: Math.min(
       23,
       Math.max(0, read("ORBO_NUDGE_QUIET_END", DEFAULT_NUDGE_QUIET_END_HOUR)),
+    ),
+    maxPerVersion: Math.max(
+      1,
+      read("ORBO_NUDGE_MAX_PER_VERSION", DEFAULT_NUDGE_MAX_PER_VERSION),
+    ),
+    snoozeHours: Math.max(
+      1,
+      read("ORBO_NUDGE_SNOOZE_HOURS", DEFAULT_NUDGE_SNOOZE_HOURS),
     ),
     ...(timeZone ? { timeZone } : {}),
   };
@@ -121,15 +148,40 @@ export type NudgeVerdictInput = {
   policy: NudgePolicy;
   /** When each of this person's recent nudges happened, any Bot. */
   recentNudges: Date[];
+  /**
+   * The suggestion being pushed, when its own snooze and version state is known. Absent for a
+   * person-level check (quiet hours, spacing, daily cap) or for older callers.
+   */
+  suggestion?: {
+    snoozedUntil: Date | null;
+    /** How many pushes of this suggestion have already been recorded. */
+    pushes: number;
+  };
 };
 
 /**
  * The whole verdict, pure so it is tested without a database: the store supplies the history, the
  * caller supplies the moment. Refusals say which bound closed, because the reason is logged and an
  * operator reading the logs should be able to tell a tuned cap from a bug.
+ *
+ * The suggestion's own bounds come first: a snoozed suggestion stays silent until its moment, and
+ * one already pushed to the per-version cap is not pushed again however much room the day has.
  */
 export function nudgeVerdict(input: NudgeVerdictInput): NudgeVerdict {
-  const { now, policy, recentNudges } = input;
+  const { now, policy, recentNudges, suggestion } = input;
+  if (
+    suggestion?.snoozedUntil &&
+    now.getTime() < suggestion.snoozedUntil.getTime()
+  )
+    return {
+      allowed: false,
+      reason: `snoozed until ${suggestion.snoozedUntil.toISOString()}`,
+    };
+  if (suggestion && suggestion.pushes >= policy.maxPerVersion)
+    return {
+      allowed: false,
+      reason: `this suggestion has been pushed ${suggestion.pushes} times, at the per-version cap of ${policy.maxPerVersion}`,
+    };
   if (inQuietHours(now, policy))
     return {
       allowed: false,

@@ -35,6 +35,67 @@ export const memorySourceInputSchema = z
     (input) => JSON.stringify(input.args).length <= 8192,
     "Source settings are too large.",
   );
+/** The desktop's context feed: who it is running as, what the person has open, what they told it. */
+export const workspaceContextSchema = z
+  .object({
+    platform: z.enum(["macos", "windows", "linux", "other"]),
+    /** The app and window in front of the person, if the desktop can see it. */
+    active: z
+      .object({
+        app: text(120),
+        title: text(200).optional(),
+      })
+      .strict()
+      .optional(),
+    /** Open apps, most recently used first. */
+    apps: z.array(text(120)).max(20).optional(),
+    /** Whether the desktop may report the active window at all. */
+    observation: z.boolean().optional(),
+    /** A free-form state the desktop chooses (project, path, document). Kept small on purpose. */
+    details: z.record(z.string(), z.unknown()).optional(),
+  })
+  .strict()
+  .refine(
+    (input) => JSON.stringify(input).length <= 8192,
+    "Workspace context is too large.",
+  );
+export type WorkspaceContextInput = z.infer<typeof workspaceContextSchema>;
+/** What the context endpoint answers: the latest report, with when it arrived. */
+export type WorkspaceContextView = WorkspaceContextInput & {
+  reportedAt: string;
+};
+/** How many days a memory may live before the retention sweep forgets it. Null keeps forever. */
+export const RETENTION_DAY_CHOICES = [30, 90, 180, 365] as const;
+export type RetentionDays = (typeof RETENTION_DAY_CHOICES)[number];
+const retentionDays = z
+  .union([
+    z.literal(30),
+    z.literal(90),
+    z.literal(180),
+    z.literal(365),
+    z.null(),
+  ])
+  .optional();
+export const memoryPrefsSchema = z
+  .object({
+    /** Off: mining and Bot-formed memories are refused at the store; person-entered facts still save. */
+    learningEnabled: z.boolean().optional(),
+    retentionDays,
+  })
+  .strict();
+/** The stored, resolved form: both keys always present. */
+export type MemoryPrefs = {
+  learningEnabled: boolean;
+  retentionDays: RetentionDays | null;
+};
+export const parseMemoryPrefs = (input: unknown) => {
+  const value = parse(memoryPrefsSchema, input);
+  if (!Object.keys(value).length)
+    throw new MemoryRefusedError("Supply a memory preference to change.");
+  return value;
+};
+export const parseWorkspaceContext = (input: unknown) =>
+  parse(workspaceContextSchema, input);
 export class MemoryRefusedError extends Error {
   constructor(message: string) {
     super(message);
@@ -74,8 +135,11 @@ export type MemoryRecord = MemoryInput & {
   externalId: string | null;
   importDigest: string | null;
   reviewState: "unreviewed" | "confirmed" | "edited";
-  formedBy: "person" | "import" | "bot";
+  formedBy: "person" | "import" | "bot" | "mining";
   formedByAgentId: string | null;
+  evidenceCount: number | null;
+  lastReinforcedAt: Date | null;
+  expiresAt: Date | null;
   sourceApp: string | null;
   sourceRef: string | null;
   sourceLink: string | null;
@@ -115,6 +179,14 @@ export const formedMemorySchema = z
 export type FormedMemoryInput = z.infer<typeof formedMemorySchema> & {
   agentId: string;
   sourceRef?: string | null;
+};
+export type MinedMemoryInput = {
+  content: string;
+  sourceApp: string;
+  agentId: string;
+  /** How many separate corrections in the transcript backed this fact. 1 is an ordinary fact. */
+  evidenceCount?: number;
+  observedAt?: Date;
 };
 export type ImportedMemory = {
   externalId: string;

@@ -29,7 +29,9 @@ import {
   MAX_SUGGESTIONS_PER_RUN,
   ProactiveRefusedError,
   type ProactiveSetting,
+  parseWith,
   proactiveMemoryInputSchema,
+  snoozeInputSchema,
   suggestionInputSchema,
 } from "./types";
 
@@ -290,6 +292,10 @@ export function createProactiveEngine(deps: ProactiveEngineDeps) {
           now: now(),
           policy,
           recentNudges: recent,
+          suggestion: {
+            snoozedUntil: suggestion.snoozedUntil,
+            pushes: await deps.store.nudgeCount(suggestion.id),
+          },
         });
         if (!verdict.allowed) {
           console.info(
@@ -511,6 +517,22 @@ export function createProactiveEngine(deps: ProactiveEngineDeps) {
         suggestionId,
         "dismissed",
       );
+    },
+    /**
+     * Put a suggestion off for a while (G29). The snooze holds the next push back and bumps the
+     * suggestion's version by one; the per-version cap in `nudgeVerdict` bounds how many snoozes
+     * can ever turn into pushes. `input` is `{ hours?: number }`; absent means the policy default.
+     */
+    async snooze(ownerUserId: string, suggestionId: string, input: unknown) {
+      const parsed = parseWith(snoozeInputSchema, input ?? {});
+      const hours = parsed.hours ?? deps.nudgePolicy?.snoozeHours ?? 24;
+      const until = new Date(now().getTime() + hours * 3_600_000);
+      const snoozed = await deps.store.snoozeSuggestion(
+        ownerUserId,
+        suggestionId,
+        until,
+      );
+      return { suggestion: snoozed, snoozedUntil: until };
     },
     /** The person chose to act on it: a normal, person-started turn in their channel. */
     async start(ownerUserId: string, suggestionId: string) {

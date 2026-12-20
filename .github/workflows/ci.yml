@@ -294,7 +294,7 @@ jobs:
         working-directory: agent-orbo-langgraph
       # Same for the Mastra Bot: root test discovery imports its receiver tests, which load Mastra
       # from that Bot's own dependency tree.
-      - run: bun install
+      - run: bun install --frozen-lockfile
         working-directory: agent-orbo-mastra
       # Same for the desktop app: root test discovery imports its React tests, whose JSX runtime is
       # pinned by the desktop lockfile rather than the root one.
@@ -310,6 +310,10 @@ jobs:
       # A passing job must include the expected test floor. Import-time failures can otherwise skip
       # files before their tests are registered.
       - run: bun run test:ci
+      # The deterministic eval sample suites (G48). No model key: the candidate is scripted and the
+      # runner exits 0 unless --fail-below is passed, so this only proves the harness still runs.
+      - name: Eval sample suites
+        run: bun scripts/eval/run.ts --fail-below 1
 
   startup:
     name: startup (${{ matrix.os }})

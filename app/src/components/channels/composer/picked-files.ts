@@ -3,8 +3,12 @@ import {
   MAX_ATTACHMENTS_PER_MESSAGE,
   MAX_FILE_BYTES,
   MAX_IMAGE_BYTES,
+  MAX_VIDEO_INLINE_BYTES,
+  MAX_VIDEO_SIGNED_BYTES,
+  MAX_VIDEOS_PER_MESSAGE,
   mediaTypeOf,
   namesNoFormat,
+  videoUploadTier,
 } from "@/lib/channels/attachments";
 import { newId } from "@/lib/new-id";
 import type { RejectedFile } from "./rejected-files";
@@ -29,10 +33,11 @@ export type ScreenedFiles = {
  */
 export function screenPickedFiles(
   files: readonly File[],
-  options: { alreadyStaged: number },
+  options: { alreadyStaged: number; alreadyStagedVideos?: number },
 ): ScreenedFiles {
   const accepted: File[] = [];
   const rejected: RejectedFile[] = [];
+  let videosAccepted = 0;
 
   for (const file of files) {
     /*
@@ -74,6 +79,16 @@ export function screenPickedFiles(
      */
     const unnamed = kind === "unsupported" && namesNoFormat(mediaType);
 
+    if (kind === "unsupported-video") {
+      rejected.push(
+        reject(
+          file,
+          `'${file.name}' is a video format that is not supported. Use MP4, WebM, QuickTime, MKV or AVI.`,
+        ),
+      );
+      continue;
+    }
+
     if (kind === "unsupported" && !unnamed) {
       rejected.push(
         reject(file, `'${file.name}' is not a file type this chat accepts.`),
@@ -88,6 +103,48 @@ export function screenPickedFiles(
           `'${file.name}' is too large for an image attachment (limit ${formatBytes(MAX_IMAGE_BYTES)}).`,
         ),
       );
+      continue;
+    }
+
+    /*
+     * G33 video caps, in the same order as the server: past 36 MB it is too large for any door;
+     * between the 15 MB signed-URL tier and the 36 MB inline tier it is refused with the signed-URL
+     * route named; up to 15 MB it is accepted, at most five videos per message.
+     */
+    if (kind === "video") {
+      const tier = videoUploadTier(file.size);
+      if (tier === "too-large") {
+        rejected.push(
+          reject(
+            file,
+            `'${file.name}' is too large for a video attachment (limit ${formatBytes(MAX_VIDEO_INLINE_BYTES)}).`,
+          ),
+        );
+        continue;
+      }
+      if (tier === "signed") {
+        rejected.push(
+          reject(
+            file,
+            `'${file.name}' is larger than the ${formatBytes(MAX_VIDEO_SIGNED_BYTES)} inline video limit. Use the signed-URL upload for videos up to ${formatBytes(MAX_VIDEO_INLINE_BYTES)}.`,
+          ),
+        );
+        continue;
+      }
+      if (
+        (options.alreadyStagedVideos ?? 0) + videosAccepted >=
+        MAX_VIDEOS_PER_MESSAGE
+      ) {
+        rejected.push(
+          reject(
+            file,
+            `'${file.name}' was not added: a message can carry at most ${MAX_VIDEOS_PER_MESSAGE} videos.`,
+          ),
+        );
+        continue;
+      }
+      videosAccepted += 1;
+      accepted.push(file);
       continue;
     }
 

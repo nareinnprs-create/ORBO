@@ -123,7 +123,90 @@ export const enterpriseKeys = {
   modelUsage: (days: number) =>
     ["enterprise", "model-usage", { days }] as const,
   actions: () => ["enterprise", "actions"] as const,
+  billing: () => ["enterprise", "billing"] as const,
+  orgControls: () => ["enterprise", "org-controls"] as const,
 };
+
+/** G37: seats, spend caps, usage bars, trial grants and the upgrade surface. */
+export type EnterpriseBilling = {
+  org: {
+    seats: number;
+    seatsUsed: number;
+    seatsRemaining: number;
+    spendCapMicros: number | null;
+    spentMicros: number;
+    capped: boolean;
+    exceeded: boolean;
+    remainingMicros: number | null;
+    usedPercent: number | null;
+    trial: { id: string; seats: number; expiresAt: string } | null;
+  };
+  usage: {
+    days: number;
+    totals: {
+      calls: number;
+      inputTokens: number;
+      outputTokens: number;
+      costMicros: number;
+    };
+  };
+  trials: {
+    id: string;
+    seats: number;
+    expiresAt: string;
+    grantedBy: string | null;
+  }[];
+  serviceAccounts: { total: number; enabled: number };
+  upgrade: {
+    seatsShort: number;
+    spendExceeded: boolean;
+    trialActive: boolean;
+    nextTier: string;
+  };
+};
+
+export type OrgControls = {
+  policy: { publicShareRestricted: boolean; enterpriseTeamFeatures: boolean };
+  repoAllowlist: {
+    id: string;
+    forge: string;
+    pattern: string;
+    allowWrites: boolean;
+  }[];
+  serviceAccounts: {
+    id: string;
+    name: string;
+    description: string | null;
+    scopes: string[];
+    enabled: boolean;
+    tokenPrefix: string;
+    lastUsedAt: string | null;
+  }[];
+};
+
+export function enterpriseBillingQueryOptions() {
+  return queryOptions({
+    queryKey: enterpriseKeys.billing(),
+    queryFn: async (): Promise<EnterpriseBilling> =>
+      (
+        await client("/api/admin/enterprise/billing", {
+          fallback: "Could not load billing and seats",
+        })
+      ).json(),
+  });
+}
+
+export function orgControlsQueryOptions() {
+  return queryOptions({
+    queryKey: enterpriseKeys.orgControls(),
+    queryFn: async (): Promise<OrgControls> =>
+      (
+        await client("/api/admin/enterprise/org-controls", {
+          fallback: "Could not load organization controls",
+        })
+      ).json(),
+  });
+}
 
 export function enterpriseOverviewQueryOptions() {
   return queryOptions({

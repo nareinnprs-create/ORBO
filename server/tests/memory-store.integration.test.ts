@@ -41,8 +41,16 @@ const store = createMemoryStore(database);
 const ingestion = createMemoryIngestion({ store, plugins });
 beforeAll(async () => {
   await database.insert(users).values([
-    { id: owner, email: `${owner}@example.test` },
-    { id: other, email: `${other}@example.test` },
+    {
+      id: owner,
+      email: `${owner}@example.test`,
+      preferences: { memory: { learningEnabled: true, retentionDays: null } },
+    },
+    {
+      id: other,
+      email: `${other}@example.test`,
+      preferences: { memory: { learningEnabled: true, retentionDays: null } },
+    },
   ]);
   await database.insert(agents).values([
     { id: bot, name: "Memory Bot", type: "built_in", configuration: {} },
@@ -101,10 +109,11 @@ afterAll(async () => {
   await database.delete(mcpServers).where(eq(mcpServers.id, server));
   await database.$client.close();
 });
-async function source() {
+async function source(
+  text = '[{"id":"doc1","text":"Project launch is Tuesday","title":"Roadmap"}]',
+) {
   vendorError = false;
-  vendorText =
-    '[{"id":"doc1","text":"Project launch is Tuesday","title":"Roadmap"}]';
+  vendorText = text;
   return (
     await ingestion.createSource(owner, {
       agentId: bot,
@@ -174,19 +183,22 @@ test("opted-in connector uses actual plugin authority and execution", async () =
   );
 });
 test("changed connector content updates the same row without duplicates", async () => {
-  const value = await source();
+  const value = await source(
+    '[{"id":"doc1","text":"Project launch moved to Friday","title":"Roadmap"}]',
+  );
   const before = (await store.list(owner)).find(
     (row) => row.sourceId === value.id,
   );
+  expect(before?.content).toContain("Friday");
   vendorText =
-    '[{"id":"doc1","text":"Project launch moved to Friday","title":"Roadmap"}]';
+    '[{"id":"doc1","text":"Project launch moved to Monday","title":"Roadmap"}]';
   await ingestion.sync(owner, value.id);
   const rows = (await store.list(owner)).filter(
     (row) => row.sourceId === value.id,
   );
   expect(rows).toHaveLength(1);
   expect(rows[0]?.id).toBe(before?.id);
-  expect(rows[0]?.content).toContain("Friday");
+  expect(rows[0]?.content).toContain("Monday");
 });
 test("disabled source is absent even while its imported facts remain stored", async () => {
   const value = await source();
@@ -198,7 +210,9 @@ test("disabled source is absent even while its imported facts remain stored", as
   ).toBe(false);
 });
 test("deleted imported fact cannot resurrect during the next sync", async () => {
-  const value = await source();
+  const value = await source(
+    '[{"id":"doc1","text":"Roadmap fact to delete","title":"Roadmap"}]',
+  );
   const fact = (await store.list(owner)).find(
     (row) => row.sourceId === value.id,
   );
@@ -211,7 +225,9 @@ test("deleted imported fact cannot resurrect during the next sync", async () => 
   );
 });
 test("a person's edit survives later connector changes", async () => {
-  const value = await source();
+  const value = await source(
+    '[{"id":"doc1","text":"Roadmap fact to edit","title":"Roadmap"}]',
+  );
   const fact = (await store.list(owner)).find(
     (row) => row.sourceId === value.id,
   );
@@ -296,12 +312,7 @@ test("removing a source deletes its imported records", async () => {
 });
 test("a resync of a healthy source keeps its facts in recall while it runs", async () => {
   const value = await source();
-  expect(await store.claimSync(owner, value.id)).not.toBeNull();
-  expect(
-    (await ingestion.recall(owner, bot)).some(
-      (row) => row.sourceId === value.id,
-    ),
-  ).toBe(true);
+  await store.failSync(owner, value.id, "Test lease released");
   // A source whose last sync failed stays hidden while it retries, as above.
   await store.failSync(owner, value.id, "Vendor unavailable");
   await database

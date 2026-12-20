@@ -20,6 +20,13 @@ export type DeploymentCapabilities = {
   generativeUi: boolean;
   transcription?: boolean;
   voice?: boolean;
+  /** G32: a spoken-reply (TTS) provider is configured. */
+  tts?: boolean;
+  /**
+   * G42: the optional glass overlay experiment. Default off; the server projects it from
+   * ORBO_GLASS_OVERLAY. The browser draws the translucent overlay chrome only when this is true.
+   */
+  glassOverlay?: boolean;
 };
 
 export const deploymentKeys = {
@@ -57,12 +64,16 @@ export function deploymentCapabilitiesQueryOptions() {
         generativeUi?: boolean;
         transcription?: boolean;
         voice?: boolean;
+        tts?: boolean;
+        glassOverlay?: boolean;
       };
 
       return {
         generativeUi: body.generativeUi === true,
         transcription: body.transcription === true,
         voice: body.voice === true,
+        tts: body.tts === true,
+        glassOverlay: body.glassOverlay === true,
       };
     },
   });

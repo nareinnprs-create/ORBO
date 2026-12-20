@@ -26,16 +26,18 @@ afterAll(async () => {
 test("database defaults and writes survive a new store and remain scoped to the user", async () => {
   const alice = await person();
   const bob = await person();
-  expect(await store.read(alice)).toEqual({
+  expect(await store.read(alice)).toMatchObject({
     messageListEmphasis: "thread",
   });
-  expect(await store.patch(alice, { messageListEmphasis: "agent" })).toEqual({
+  expect(
+    await store.patch(alice, { messageListEmphasis: "agent" }),
+  ).toMatchObject({
     messageListEmphasis: "agent",
   });
-  expect(await createUserPreferencesStore(database).read(alice)).toEqual({
+  expect(await createUserPreferencesStore(database).read(alice)).toMatchObject({
     messageListEmphasis: "agent",
   });
-  expect(await store.read(bob)).toEqual({
+  expect(await store.read(bob)).toMatchObject({
     messageListEmphasis: "thread",
   });
 });
@@ -51,7 +53,7 @@ test("patching one preference preserves other JSON fields", async () => {
     .select({ preferences: users.preferences })
     .from(users)
     .where(eq(users.id, id));
-  expect(user?.preferences).toEqual({
+  expect(user?.preferences).toMatchObject({
     messageListEmphasis: "agent",
     futurePreference: true,
   });

@@ -2,7 +2,20 @@
 
 What changed, for somebody running ORBO and deciding whether to upgrade.
 ORBO's release notes live in the root `CHANGELOG.md`: it is the release
-source, and the Create release PR workflow promotes its `## Unreleased`
+source, and the Create release PR workflow promotes its `## Unreleased
+
+### G-parity wave (G1-G48)
+
+Agent core: /plan + /goal judge loops, subagents with messaging and budgets, git-worktree runs and resume-by-session, dashboard concurrency caps with mid-run interject and context compaction, per-task model routing with fallback chains and cost limits, workflows and timed hooks, a side-question agent, and run traces that can be replayed from the audit trail and task ledger.
+
+Computer: forever-box profiles with an egress tunnel and a WebAuthn passkey shim, remote browser sessions with a visual editor and a computer-use model class, opt-in local desktop computer use, sampled review of outbound sends, and an encrypted per-site login vault.
+
+Memory and documents: structured memory intents with evidence and autonomy derivation, one personal-context profile every Bot reads, workspace context, memory retention controls, a rich-text page editor, email-attachment PDF adoption with reviewed reply, and a knowledge store with cited search.
+
+Connections: enterprise connectors with role-based onboarding packs, MCP retry/probe/custom instructions, phone/iMessage/Gmail/Outlook/scheduled-Slack send tools, SCM forges with CODEOWNERS and checks, cloud file sync, and a research eval harness.
+
+Proactive, voice, enterprise: nudge snooze and per-version caps, Slack scheduling and desktop tray presence, automation health and backoff, TTS and phone voice, video attachments, mobile dictation and attachments, seats/spend caps/trial grants with billing UI, org policies and service accounts, Apple sign-in, passkeys, crash/ANR reports, surveys, announcements, i18n Spanish stub, accessibility audit.
+
 section into each tagged release. `v0.1.0` through `v0.1.6` are tagged. This
 file keeps the development history behind those releases.
 

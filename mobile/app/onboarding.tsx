@@ -3,7 +3,11 @@ import { useCallback, useState } from "react";
 import { Button, Pressable, Text, View } from "react-native";
 import { api, type Bot, type CurrentUser } from "../src/api";
 import { authClient, serverUrl } from "../src/auth";
-import { needsOnboarding, onboardingRoster } from "../src/bot-tabs";
+import {
+  needsOnboarding,
+  onboardingRoster,
+  starterPromptsForRole,
+} from "../src/bot-tabs";
 import {
   card,
   colors,
@@ -45,6 +49,8 @@ export default function OnboardingScreen() {
   const [step, setStep] = useState(0);
   const [accepted, setAccepted] = useState(false);
   const [chosenId, setChosenId] = useState<string | null>(null);
+  // G41/G43: the role-seeded starter sentence picked on the last step, carried into `/new`.
+  const [starter, setStarter] = useState<string | null>(null);
   const loadMe = useCallback(() => api<{ user: CurrentUser }>("/api/me"), []);
   const me = useLoad(loadMe, Boolean(session));
   const loadBots = useCallback(() => api<{ agents: Bot[] }>("/api/agents"), []);
@@ -71,7 +77,15 @@ export default function OnboardingScreen() {
     });
     if (done)
       router.replace(
-        chosenId ? { pathname: "/new", params: { agent: chosenId } } : "/",
+        chosenId
+          ? {
+              pathname: "/new",
+              params: {
+                agent: chosenId,
+                ...(starter ? { draft: starter } : {}),
+              },
+            }
+          : "/",
       );
   }
 
@@ -183,6 +197,33 @@ export default function OnboardingScreen() {
               page once you're in.
             </Text>
           )}
+          {/* G41: role-seeded starter sentences, carried into the first conversation. */}
+          {starterPromptsForRole(user?.role).length > 0 ? (
+            <View style={{ gap: 8 }}>
+              <Text style={muted}>Or start with one of these</Text>
+              {starterPromptsForRole(user?.role).map((prompt) => {
+                const picked = starter === prompt;
+                return (
+                  <Pressable
+                    key={prompt}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: picked }}
+                    accessibilityLabel={prompt}
+                    onPress={() => setStarter(picked ? null : prompt)}
+                    style={[
+                      card,
+                      {
+                        borderColor: picked ? colors.link : colors.border,
+                        borderWidth: picked ? 2 : 1,
+                      },
+                    ]}
+                  >
+                    <Text>{prompt}</Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          ) : null}
         </Section>
       )}
       <Button

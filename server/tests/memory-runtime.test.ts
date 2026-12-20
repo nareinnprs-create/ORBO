@@ -10,7 +10,10 @@ import {
   mintRunAssertion,
   readRunAssertion,
 } from "../src/agents/callback-token";
-import { PersonalMemoryMiddleware } from "../src/memory/tools";
+import {
+  ContextBlockMiddleware,
+  PersonalMemoryMiddleware,
+} from "../src/memory/tools";
 
 class SelectedAgent extends AbstractAgent {
   readonly requests: RunAgentInput[] = [];
@@ -122,6 +125,58 @@ test("personal memory retains canonical user messages and continuation state", a
   expect(next?.messages.at(-1)).toEqual(request.messages[0]);
   expect(next?.state).toEqual(request.state);
   expect(next?.threadId).toBe(request.threadId);
+});
+test("personal and workspace context blocks reach every run and replace stale copies", async () => {
+  const request = input();
+  request.messages.unshift({
+    id: "orbo:personal-context",
+    role: "system",
+    content: "old profile",
+  });
+  request.context.push({
+    description: "ORBO workspace context",
+    value: "old workspace",
+  });
+  const agent = new SelectedAgent({ agentId: "selected" });
+  await lastValueFrom(
+    new ContextBlockMiddleware({
+      personal: async () => "The person is Ada.",
+      workspace: async () => "Active app: Code",
+    })
+      .run(request, agent)
+      .pipe(toArray()),
+  );
+  const sent = agent.requests[0];
+  const system =
+    sent?.messages.filter((message) => message.role === "system") ?? [];
+  expect(system.map((message) => message.id)).toEqual([
+    "orbo:personal-context",
+    "orbo:workspace-context",
+  ]);
+  expect(system[0]?.content).toBe("The person is Ada.");
+  expect(sent?.context.map((entry) => entry.description)).toEqual([
+    "ORBO personal context",
+    "ORBO workspace context",
+  ]);
+  expect(
+    sent?.messages.some((message) => message.content === "old profile"),
+  ).toBe(false);
+});
+test("a failing context loader is silent, and nothing is added when both are empty", async () => {
+  const agent = new SelectedAgent({ agentId: "selected" });
+  await lastValueFrom(
+    new ContextBlockMiddleware({
+      personal: async () => {
+        throw new Error("profile read failed");
+      },
+      workspace: async () => "",
+    })
+      .run(input(), agent)
+      .pipe(toArray()),
+  );
+  const sent = agent.requests[0];
+  expect(sent?.messages).toHaveLength(1);
+  expect(sent?.context).toHaveLength(0);
 });
 test("memory database failures stop the AGUI run visibly", async () => {
   await expect(

@@ -88,6 +88,8 @@ export function createApprovalRoutes(
         enabled: z.boolean().optional(),
         autoReview: z.boolean().optional(),
         hostCommands: hostCommands.optional(),
+        // G12: every Nth outbound send is auto-reviewed; 0 switches sampling off.
+        sendSampleRate: z.number().int().min(0).max(1000).optional(),
       })
       .parse(await context.req.json());
     if (!service.store.policy) {

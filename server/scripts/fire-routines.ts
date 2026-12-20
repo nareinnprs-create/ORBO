@@ -16,6 +16,7 @@
 import { workOwner } from "../../shared/work-owner";
 import { loadConfig } from "../src/config";
 import { createDatabase } from "../src/db/client";
+import { createAutomationHealthStore } from "../src/parity/automation";
 import { createRoutineStore } from "../src/routines/store";
 import {
   dispatchClaimedRoutines,
@@ -96,7 +97,14 @@ async function dispatch(routineRunId: string): Promise<void> {
 }
 
 try {
-  const options = { routineStore, queue, dispatch, owner };
+  const options = {
+    routineStore,
+    queue,
+    dispatch,
+    owner,
+    // G31: a failing routine's next occurrence waits its backoff delay instead of firing on time.
+    automationHealth: createAutomationHealthStore(database),
+  };
   /*
    * Both halves in one pass, offering first: the items this offer puts on the queue are claimable by
    * the consume below, so a routine due right now fires in this sweep rather than in the next one.

@@ -17,6 +17,7 @@ import {
   transcriptionConfig,
 } from "./dictation/config";
 import { type VoiceConfig, voiceConfig } from "./voice/config";
+import { type TtsConfig, ttsConfigFromEnv } from "./voice/tts";
 
 export type RuntimeCapabilities = {
   mode: "intelligence";
@@ -85,7 +86,7 @@ export type ComputerConfig =
  * has Google or Entra or Okta and is not going to acquire another, so the shape here is a set of
  * optional providers rather than one required one, and the deployment turns on whichever it has.
  */
-export type AuthProviderId = "google" | "microsoft" | "okta";
+export type AuthProviderId = "google" | "microsoft" | "okta" | "apple";
 
 /** An OAuth client, as every provider here needs one. */
 export type OAuthClient = { clientId: string; clientSecret: string };
@@ -111,6 +112,11 @@ export type AuthConfig = {
   microsoft?: OAuthClient & { tenantId: string };
   /** Okta is an OIDC provider rather than a named one, so it is identified by its issuer. */
   okta?: OAuthClient & { issuer: string };
+  /**
+   * G39: Sign in with Apple. `clientId` is the Services ID; `clientSecret` is the ES256-signed
+   * client-secret JWT Apple requires (regenerated before its 6-month expiry).
+   */
+  apple?: OAuthClient & { appBundleIdentifier?: string };
 };
 
 /**
@@ -128,6 +134,7 @@ export function configuredAuthProviders(
   if (auth.google) providers.push("google");
   if (auth.microsoft) providers.push("microsoft");
   if (auth.okta) providers.push("okta");
+  if (auth.apple) providers.push("apple");
   return providers;
 }
 
@@ -176,6 +183,8 @@ export type DeploymentConfig = {
   /** Audio configuration is independent of agent model providers. */
   transcription?: TranscriptionConfig;
   voice?: VoiceConfig;
+  /** G32: text-to-speech (speak replies); its own credential, see `voice/tts.ts`. */
+  tts?: TtsConfig;
   /** The port the API listens on. Named `PORT` or `SERVER_PORT`; see `serverPort`. */
   port: number;
   /**
@@ -332,6 +341,12 @@ export type DeploymentConfig = {
    * that must not reach the public internet from a browser tab needs to weigh.
    */
   generativeUi: boolean;
+  /**
+   * G42: the optional glass overlay experiment, default off. A deployment that wants the
+   * translucent overlay chrome sets ORBO_GLASS_OVERLAY=true; the browser reads this through
+   * `/api/capabilities` and draws nothing when it is off.
+   */
+  glassOverlay?: boolean;
   /**
    * Where the built app is, when this process serves it.
    *
@@ -740,7 +755,7 @@ function managedAgentConfig(
 
 function oauthClient(
   environment: Environment,
-  provider: "GOOGLE" | "MICROSOFT" | "OKTA",
+  provider: "GOOGLE" | "MICROSOFT" | "OKTA" | "APPLE",
 ): OAuthClient | undefined {
   const clientId = optional(environment, `${provider}_OAUTH_CLIENT_ID`);
   const clientSecret = optional(environment, `${provider}_OAUTH_CLIENT_SECRET`);
@@ -804,14 +819,15 @@ function authConfig(
 ): AuthConfig | undefined {
   const microsoft = microsoftAuth(environment);
   const okta = oktaAuth(environment);
+  const apple = appleAuth(environment);
 
   const secret = optional(environment, "BETTER_AUTH_SECRET");
   const baseUrl = url(environment, "BETTER_AUTH_URL");
 
-  if (!google && !microsoft && !okta) {
+  if (!google && !microsoft && !okta && !apple) {
     if (secret || baseUrl) {
       throw new Error(
-        "BETTER_AUTH_SECRET or BETTER_AUTH_URL is set but no identity provider is. Configure GOOGLE_OAUTH_*, MICROSOFT_OAUTH_* or OKTA_OAUTH_*, or unset both",
+        "BETTER_AUTH_SECRET or BETTER_AUTH_URL is set but no identity provider is. Configure GOOGLE_OAUTH_*, MICROSOFT_OAUTH_*, OKTA_OAUTH_* or APPLE_OAUTH_*, or unset both",
       );
     }
     return undefined;
@@ -915,7 +931,24 @@ function authConfig(
     ...(google ? { google } : {}),
     ...(microsoft ? { microsoft } : {}),
     ...(okta ? { okta } : {}),
+    ...(apple ? { apple } : {}),
   };
+}
+
+/**
+ * Sign in with Apple: the Services ID and the signed client-secret JWT, plus the native app's
+ * bundle id when the same Services ID signs the iOS app in.
+ */
+function appleAuth(
+  environment: Environment,
+): (OAuthClient & { appBundleIdentifier?: string }) | undefined {
+  const client = oauthClient(environment, "APPLE");
+  if (!client) return undefined;
+  const appBundleIdentifier = optional(
+    environment,
+    "APPLE_APP_BUNDLE_IDENTIFIER",
+  );
+  return { ...client, ...(appBundleIdentifier ? { appBundleIdentifier } : {}) };
 }
 
 /**
@@ -1539,6 +1572,12 @@ function generativeUiEnabled(environment: Environment): boolean {
   return value !== "false" && value !== "0";
 }
 
+/** G42: the glass overlay experiment is opt-in only - absent or anything but `true`/`1` is off. */
+function glassOverlayEnabled(environment: Environment): boolean {
+  const value = optional(environment, "ORBO_GLASS_OVERLAY")?.toLowerCase();
+  return value === "true" || value === "1";
+}
+
 /**
  * How long the audit trail is kept.
  *
@@ -1743,6 +1782,7 @@ export function loadConfig(
     serverHost: serverHost(environment),
     transcription: transcriptionConfig(environment),
     voice: voiceConfig(environment),
+    tts: ttsConfigFromEnv(environment),
     databaseUrl: required(environment, "DATABASE_URL"),
     keyEncryptionKey: keyEncryptionKey(environment),
     ...(managedAgent ? { managedAgent } : {}),
@@ -1777,6 +1817,7 @@ export function loadConfig(
       singleUserAllowed(environment, configuredAuthProviders(auth).length > 0),
     accessibility: accessibilityEnabled(environment),
     generativeUi: generativeUiEnabled(environment),
+    glassOverlay: glassOverlayEnabled(environment),
     session: sessionTtl(environment),
     ...(optional(environment, "APP_DIST_DIR")
       ? { appDistDir: optional(environment, "APP_DIST_DIR") as string }

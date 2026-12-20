@@ -47,6 +47,9 @@ describe("environment configuration", () => {
       spacingHours: 72,
       quietStartHour: 20,
       quietEndHour: 6,
+      // G29: the two policy additions keep their shipped defaults when the env names neither.
+      maxPerVersion: 2,
+      snoozeHours: 24,
       timeZone: "Europe/Berlin",
     });
     // A deployment that mistypes one bound keeps the shipped default for that bound rather than

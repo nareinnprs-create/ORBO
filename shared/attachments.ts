@@ -122,6 +122,75 @@ export const ACCEPTED_TEXT_MIME = [
 ] as const;
 
 /**
+ * G33 - video attachments. A video is stored whole like an image and never inlined into a run:
+ * it is shown to the person who sent it (a player on the tile) and referenced by name to the
+ * model. The caps are the product's, not the provider's:
+ *
+ *   MAX_VIDEOS_PER_MESSAGE   how many videos one message may carry (5, on top of nothing else —
+ *                            videos are counted separately from images and files)
+ *   MAX_VIDEO_INLINE_BYTES   how large a video may be and still be uploaded inline through the
+ *                            ordinary multipart door (36 MB)
+ *   MAX_VIDEO_SIGNED_BYTES   how large a video may be when it goes through the signed-URL tier
+ *                            (15 MB) — the direct-to-storage path for bigger files
+ *
+ * A video over MAX_VIDEO_INLINE_BYTES is refused inline with a sentence naming the signed-URL
+ * route; the signed-URL route accepts up to MAX_VIDEO_SIGNED_BYTES for deployments that expose
+ * one (see `videoUploadTier`). MP4/WebM/QuickTime/MKV/AVI only: no animated GIFs (those are
+ * images already) and no SVG-like script carriers.
+ */
+export const ACCEPTED_VIDEO_MIME = [
+  "video/mp4",
+  "video/webm",
+  "video/quicktime",
+  "video/x-matroska",
+  "video/x-msvideo",
+] as const;
+
+export const MAX_VIDEOS_PER_MESSAGE = 5;
+export const MAX_VIDEO_INLINE_BYTES = 36 * 1024 * 1024;
+export const MAX_VIDEO_SIGNED_BYTES = 15 * 1024 * 1024;
+
+/** Which upload door a video of this size must use: inline multipart or a signed URL. */
+export function videoUploadTier(
+  sizeBytes: number,
+): "inline" | "signed" | "too-large" {
+  if (sizeBytes <= MAX_VIDEO_SIGNED_BYTES) return "inline";
+  if (sizeBytes <= MAX_VIDEO_INLINE_BYTES) return "signed";
+  return "too-large";
+}
+
+/**
+ * G33 hidden files: a leading `!` on a path picked with `@` means "show hidden files too" — the
+ * `@!` trigger. `@` alone never lists dotfiles; `@!` lists everything, including dotfiles and
+ * gitignored paths. Pure so both the file picker and a server-side resolver agree.
+ */
+export const HIDDEN_FILES_TRIGGER = "@!";
+/** The trigger character `@!` is entered through: the prompt-area trigger registry is keyed on one
+ * character, so the `!` is the trigger and the `@` is its prefix in the text. */
+export const HIDDEN_FILES_TRIGGER_CHAR = "!";
+
+export function hiddenFilesQuery(raw: string): {
+  includeHidden: boolean;
+  query: string;
+} {
+  const trimmed = raw.trimStart();
+  if (trimmed.startsWith("!")) {
+    return { includeHidden: true, query: trimmed.slice(1).trimStart() };
+  }
+  return { includeHidden: false, query: trimmed };
+}
+
+/** Whether a path segment names a hidden file or directory (a leading dot, not `.`/`..`). */
+export function isHiddenPath(path: string): boolean {
+  return path
+    .split(/[\\/]+/)
+    .some(
+      (segment) =>
+        segment.length > 1 && segment.startsWith(".") && segment !== "..",
+    );
+}
+
+/**
  * THE MEDIA TYPE ON ITS OWN: LOWER CASE, PARAMETERS GONE — AND THE ONLY FORM ANYTHING HERE COMPARES.
  *
  * A `File`'s type is whatever produced it. Bun's constructor appends `;charset=utf-8` to
@@ -165,8 +234,10 @@ export function namesNoFormat(mimeType: string): boolean {
 
 export type AttachmentKind =
   | "image"
+  | "video"
   | "text"
   | "unsupported-image"
+  | "unsupported-video"
   | "unsupported";
 
 /**
@@ -194,6 +265,10 @@ export function classifyAttachment(mimeType: string): AttachmentKind {
     return "image";
   }
   if (mediaType.startsWith("image/")) return "unsupported-image";
+  if ((ACCEPTED_VIDEO_MIME as readonly string[]).includes(mediaType)) {
+    return "video";
+  }
+  if (mediaType.startsWith("video/")) return "unsupported-video";
   if ((ACCEPTED_TEXT_MIME as readonly string[]).includes(mediaType)) {
     return "text";
   }
@@ -275,7 +350,7 @@ export type AttachmentSource =
   | { type: "url"; value: string; mimeType?: string };
 
 export type AttachmentPart = {
-  type: "image" | "document";
+  type: "image" | "video" | "document";
   source: AttachmentSource;
   metadata?: { attachmentId: string; filename?: string };
 };

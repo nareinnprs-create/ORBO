@@ -44,6 +44,11 @@ pub fn is_secret(key: &str) -> bool {
             | "SUPERVISOR_TOKEN"
             | "WORKER_SHARED_SECRET"
             | "KEY_ENCRYPTION_KEY"
+            // G39/G40: the Apple client-secret JWT, the SCIM bearer token and the desktop host token
+            // are credentials. The Apple Services ID and bundle id are identifiers and stay settings.
+            | "APPLE_OAUTH_CLIENT_SECRET"
+            | "SCIM_BEARER_TOKEN"
+            | "ORBO_DESKTOP_HOST_TOKEN"
             | crate::saved_intent::COMPATIBLE_CREDENTIAL
     )
 }
@@ -1465,6 +1470,10 @@ mod tests {
         ] {
             assert!(is_secret(key), "{key} would have been written to the file");
         }
+        // G39/G40: provider secrets this deployment added must live in the OS store, not the file.
+        for key in ["APPLE_OAUTH_CLIENT_SECRET", "SCIM_BEARER_TOKEN", "ORBO_DESKTOP_HOST_TOKEN"] {
+            assert!(is_secret(key), "{key} would have been written to the file");
+        }
         for key in [
             "ORBO_INTELLIGENCE_API_URL",
             "ORBO_INTELLIGENCE_GATEWAY_WS_URL",
@@ -1477,6 +1486,9 @@ mod tests {
             "DATABASE_URL",
             "TRUSTED_ORIGINS",
             "CHATGPT_AUTH_FILE",
+            // G39: the Services ID and bundle id are identifiers, not credentials.
+            "APPLE_OAUTH_CLIENT_ID",
+            "APPLE_APP_BUNDLE_IDENTIFIER",
         ] {
             assert!(
                 !is_secret(key),

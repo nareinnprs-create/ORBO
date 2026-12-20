@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Button, Pressable, Text, TextInput, View } from "react-native";
 import { api } from "../../src/api";
 import { authClient } from "../../src/auth";
+import { getLocale, LOCALES, setLocale, t } from "../../src/i18n";
 import {
   card,
   colors,
@@ -29,6 +30,7 @@ export default function SettingsScreen() {
   const action = useAction();
   const [draft, setDraft] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
+  const [locale, setLocaleState] = useState(getLocale());
   const loadPrefs = useCallback(
     () =>
       api<{ preferences: { messageListEmphasis?: Emphasis } }>(
@@ -154,6 +156,45 @@ export default function SettingsScreen() {
             void saveInstructions();
           }}
         />
+      </Section>
+      {/* G43/G44: the language picker (English plus the second-locale stub). */}
+      <Section title="settings.language">
+        <Text style={muted}>{t("settings.language.description")}</Text>
+        <View style={{ flexDirection: "row", gap: 8 }}>
+          {LOCALES.map((entry) => {
+            const active = locale === entry.code;
+            return (
+              <Pressable
+                key={entry.code}
+                accessibilityRole="radio"
+                accessibilityState={{ checked: active }}
+                onPress={() => {
+                  setLocale(entry.code);
+                  setLocaleState(getLocale());
+                }}
+                style={{
+                  flex: 1,
+                  borderWidth: active ? 2 : 1,
+                  borderColor: active ? colors.link : colors.border,
+                  borderRadius: 8,
+                  padding: 10,
+                }}
+              >
+                <Text>{entry.label}</Text>
+              </Pressable>
+            );
+          })}
+        </View>
+      </Section>
+      {/* G43 admin decision: administration is web-only by design; say so where a phone user looks. */}
+      <Section title="settings.adminWebOnly.title">
+        <Text style={muted}>{t("settings.adminWebOnly.body")}</Text>
+      </Section>
+      <Section title="settings.webOnly.title">
+        <Text style={muted}>{t("settings.webOnly.body")}</Text>
+      </Section>
+      <Section title="settings.feedback.title">
+        <Text style={muted}>{t("settings.feedback.body")}</Text>
       </Section>
       <Section title="More settings">
         {[

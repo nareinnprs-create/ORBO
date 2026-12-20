@@ -153,6 +153,54 @@ describe("asking the model for facts", () => {
     expect(thrown).not.toContain("\n");
   });
 
+  test("the structured intents pass reads the intents array from the same model", async () => {
+    const { calls, fetchImpl } = respondWith({
+      choices: [
+        {
+          message: {
+            content:
+              '{"intents":[{"kind":"correction","statement":"Do not summarise every email.","evidence":"stop summarising every email","occurrences":2},{"kind":"autonomy","statement":"Archive newsletters without asking.","evidence":"just do it","occurrences":2,"autonomy":"proactive"}]}',
+          },
+        },
+      ],
+    });
+    const miner = createMemoryMiner({
+      model: "gpt-4.1-mini",
+      resolveApiKey: async () => "key-123",
+      fetchImpl,
+    });
+    const intents = await miner.intents("person: stop summarising every email");
+    expect(intents).toEqual([
+      {
+        kind: "correction",
+        statement: "Do not summarise every email.",
+        evidence: "stop summarising every email",
+        occurrences: 2,
+      },
+      {
+        kind: "autonomy",
+        statement: "Archive newsletters without asking.",
+        evidence: "just do it",
+        occurrences: 2,
+        autonomy: "proactive",
+      },
+    ]);
+    expect(
+      String(calls[0]?.body.messages ? JSON.stringify(calls[0]?.body) : ""),
+    ).toContain("intents");
+  });
+
+  test("the intents pass asks nothing when there is no key", async () => {
+    const { calls, fetchImpl } = respondWith({});
+    const miner = createMemoryMiner({
+      model: "gpt-4.1-mini",
+      resolveApiKey: async () => null,
+      fetchImpl,
+    });
+    expect(await miner.intents("person: hi")).toBeNull();
+    expect(calls).toHaveLength(0);
+  });
+
   test("braces that do not parse throw, so the queue retries", async () => {
     const { fetchImpl } = respondWith({
       choices: [{ message: { content: '{"facts": [broken]}' } }],

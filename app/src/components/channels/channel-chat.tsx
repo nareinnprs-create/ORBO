@@ -920,6 +920,7 @@ export function ChannelChat({
                 ?.avatarSeed ?? runtimeAgentId
             }
             taskRunning={agent.isRunning || runsInFlight > 0}
+            agentId={runtimeAgentId}
           />
           <ConversationView
             voiceCall={

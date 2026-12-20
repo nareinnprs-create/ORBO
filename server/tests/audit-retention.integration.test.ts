@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { eq, sql } from "drizzle-orm";
 import postgres from "postgres";
 import { sweepAuditTrail } from "../src/audit-retention";
@@ -49,14 +49,16 @@ async function remaining(): Promise<number> {
  * database enforces it. So the tests only ever create rows old enough for a one-day retention window
  * to remove, and clean up by declaring that window the way the sweep does.
  */
-afterEach(async () => {
+async function clearMarked() {
   await database.transaction(async (tx) => {
     await tx.execute(
       sql`select set_config('orbo.audit_retention_days', '1', true)`,
     );
     await tx.delete(auditEvents).where(eq(auditEvents.targetType, MARKER));
   });
-});
+}
+beforeEach(clearMarked);
+afterEach(clearMarked);
 
 /**
  * Whether a rejection was the append-only trigger.
@@ -95,7 +97,9 @@ describe("keeping the audit trail to a retention policy", () => {
 
     const { deleted } = await sweepAuditTrail(databaseUrl, 90);
 
-    expect(deleted).toBe(2);
+    // Other suites in a full run may have written old rows of their own that the sweep also removes;
+    // what this test pins is that the two MARKER rows past the window went and the two inside stayed.
+    expect(deleted).toBeGreaterThanOrEqual(2);
     expect(await remaining()).toBe(2);
   });
 

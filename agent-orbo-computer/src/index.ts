@@ -28,14 +28,22 @@ import {
   TAKE_CONTROL_FIRST,
 } from "./control";
 import { describeHumanGesture } from "./demonstration";
-import { handleEgressPolicyRequest, startEgressFilter } from "./egress";
+import {
+  handleEgressPolicyRequest,
+  handleTunnelRequest,
+  startEgressFilter,
+} from "./egress";
+import { createForeverRegistry } from "./forever-box";
 import { identity } from "./identity";
 import {
   assertPageAccess,
   navigateWebPage,
   type PagePurpose,
 } from "./navigation";
+import { parsePasskeyRequest } from "./passkey";
+import { passkeyConfigured, requestPasskeyAssertion } from "./passkey-store";
 import { createProfiles, numberFromEnv, VIEWPORT } from "./profiles";
+import { parseVisualEditIntent, regionCentre, remoteSessionOf } from "./remote";
 import {
   parseExecTimeout,
   parseInputMessage,
@@ -264,11 +272,22 @@ const workspace = createWorkspace(
 // Only the running computer points its shell at it: a test that imports this module shares its
 // process with every later test.
 await startEgressFilter({ forShell: import.meta.main });
+/** G9: persistent "forever box" Bots and their Chromium partition root. */
+const foreverBoxes = createForeverRegistry();
 const profiles = createProfiles(
   process.env.PROFILES_DIR?.trim() || "/profiles",
   async (botId) => {
     if (sessions.get(botId)) sessions.renewRun(botId);
     await sessions.get(botId)?.viewer.releaseAll(COMPUTER_STOPPED);
+  },
+  {
+    forever: (botId) => foreverBoxes.isForever(botId),
+    ...(process.env.ORBO_COMPUTER_FOREVER_PARTITION_ROOT?.trim()
+      ? {
+          partitionRoot:
+            process.env.ORBO_COMPUTER_FOREVER_PARTITION_ROOT.trim(),
+        }
+      : {}),
   },
 );
 // Rooted in the same workspace the file tools use, so a command and a written file see one
@@ -778,6 +797,17 @@ serve<StreamData>({
     // The admin network policy, pushed by the server on every change; applied without a restart.
     if (url.pathname === "/egress-policy" && request.method === "PUT")
       return handleEgressPolicyRequest(botId, request);
+    if (url.pathname === "/tunnel" && request.method === "PUT")
+      return handleTunnelRequest(botId, request);
+    if (url.pathname === "/forever" && request.method === "POST") {
+      const body = (await request.json().catch(() => null)) as {
+        enabled?: unknown;
+      } | null;
+      if (typeof body?.enabled !== "boolean")
+        return json({ error: "Expected { enabled }." }, 400);
+      foreverBoxes.setForever(botId, body.enabled);
+      return json({ botId, forever: body.enabled });
+    }
     const session = sessions.for(botId);
 
     /*
@@ -836,6 +866,69 @@ serve<StreamData>({
         return json(
           session.control.get(url.searchParams.get("requestId") ?? undefined),
         );
+      }
+
+      /** G10: the hosted browser session as the live view surface lists it. */
+      if (url.pathname === "/remote/session" && request.method === "GET") {
+        const [profile] = profiles.summary([botId]);
+        return json(
+          remoteSessionOf({
+            botId,
+            running: profile?.running ?? false,
+            startedAt: profile?.startedAt ?? null,
+            viewport: VIEWPORT,
+          }),
+        );
+      }
+
+      /**
+       * G10: the visual editor. A drawn region becomes a governed click or type: the computer only
+       * reports the centre coordinates, and the server routes that through the gateway as human
+       * input while a person holds the wheel.
+       */
+      if (url.pathname === "/visual-edit" && request.method === "POST") {
+        const intent = parseVisualEditIntent(
+          await request.json().catch(() => null),
+        );
+        if (!intent) return json({ error: "A drawn region is required." }, 400);
+        const target = await currentPage(botId);
+        if (!session.control.humanMayDrive())
+          return json({ error: TAKE_CONTROL_FIRST }, 409);
+        const centre = regionCentre(intent.region);
+        await target.mouse.click(centre.x, centre.y);
+        if (intent.kind === "type")
+          await target.keyboard.insertText(intent.text);
+        return json({
+          action: intent.kind === "type" ? "human_type" : "human_click",
+          x: centre.x,
+          y: centre.y,
+          url: target.url(),
+        });
+      }
+
+      /**
+       * G9: a passkey assertion for a page that asked `navigator.credentials.get()`. The shim
+       * posts the challenge here; the computer asks the server-side owner (if configured) and
+       * returns the signed assertion, or 501 when this deployment has no passkey proxy.
+       */
+      if (url.pathname === "/passkey/assertion" && request.method === "POST") {
+        if (!passkeyConfigured())
+          return json({ error: "Passkeys are not configured." }, 501);
+        const target = await currentPage(botId);
+        const parsed = parsePasskeyRequest(
+          await request.json().catch(() => null),
+          target.url(),
+        );
+        if (!parsed)
+          return json({ error: "A WebAuthn challenge is required." }, 400);
+        const assertion = await requestPasskeyAssertion({
+          botId,
+          origin: parsed.origin,
+          publicKey: parsed.publicKey,
+        });
+        return assertion
+          ? json(assertion)
+          : json({ error: "No passkey is available for this site." }, 404);
       }
 
       // The Bot asking for help. It does not take control: it says it is stuck and why, and a person
@@ -1021,6 +1114,7 @@ serve<StreamData>({
           browserMode: BROWSER_MODE,
           browserBackend: RUNTIME.backend,
           browserChannel: RUNTIME.channel,
+          forever: foreverBoxes.isForever(botId),
         });
       }
 

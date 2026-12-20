@@ -34,8 +34,22 @@ function user(text: string): Message {
   return { id: `user-${idCounter}`, role: "user", content: text };
 }
 
-function renderTranscript(messages: Message[], props: { busy?: boolean } = {}) {
-  return render(<ChatTranscript busy={props.busy} messages={messages} />);
+function renderTranscript(
+  messages: Message[],
+  props: {
+    busy?: boolean;
+    feedbackContext?: { agentId?: string; threadId?: string };
+  } = {},
+) {
+  return render(
+    <ChatTranscript
+      busy={props.busy}
+      {...(props.feedbackContext
+        ? { feedbackContext: props.feedbackContext }
+        : {})}
+      messages={messages}
+    />,
+  );
 }
 
 test("thumbs sit under the answer once the turn is over", () => {
@@ -88,4 +102,39 @@ test("a new turn takes the old vote back", () => {
 
   expect(view.getByLabelText("Mark this answer as helpful")).toBeTruthy();
   expect(view.queryByRole("status")).toBeNull();
+});
+
+test("a vote with a conversation context persists to /api/turn-feedback", async () => {
+  const originalFetch = global.fetch;
+  const calls: Array<{ url: string; method?: string; body?: unknown }> = [];
+  global.fetch = (async (url: string, init?: RequestInit) => {
+    calls.push({
+      url,
+      method: init?.method,
+      body: init?.body ? JSON.parse(init.body as string) : undefined,
+    });
+    return Response.json({ feedback: { id: "f1" } }, { status: 201 });
+  }) as unknown as typeof fetch;
+  try {
+    const answer = assistant("Here you go.");
+    const view = renderTranscript([answer], {
+      feedbackContext: { agentId: "bot-1", threadId: "thread-1" },
+    });
+    fireEvent.click(view.getByLabelText("Mark this answer as helpful"));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({
+      url: "/api/turn-feedback",
+      method: "POST",
+      body: {
+        messageId: answer.id,
+        vote: "up",
+        agentId: "bot-1",
+        threadId: "thread-1",
+      },
+    });
+  } finally {
+    global.fetch = originalFetch;
+  }
 });

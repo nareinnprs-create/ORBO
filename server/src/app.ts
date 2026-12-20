@@ -4,10 +4,15 @@ import { bodyLimit } from "hono/body-limit";
 import { serveStatic } from "hono/bun";
 import { HTTPException } from "hono/http-exception";
 import type { ErrorHandler } from "hono/types";
-import { MAX_IMAGE_BYTES } from "../../shared/attachments";
+import {
+  MAX_IMAGE_BYTES,
+  MAX_VIDEO_INLINE_BYTES,
+} from "../../shared/attachments";
 import { MAX_DICTATION_BYTES } from "../../shared/dictation";
 import { AuditExportTooLargeError, exportAuditCsv } from "./admin/audit-export";
 import { enterpriseControls } from "./admin/controls";
+import { createMyEnterpriseRoutes } from "./admin/enterprise-routes";
+import type { EnterpriseSettingsStore } from "./admin/enterprise-store";
 import { createEnterpriseGate } from "./admin/gate";
 import type { GovernanceStore } from "./admin/governance-store";
 import { createEnterpriseAdminRoutes } from "./admin/routes";
@@ -27,6 +32,10 @@ import {
 import type { BotAccessCheck } from "./agents/profile-policy";
 import type { AgentProfileStore } from "./agents/profile-store";
 import { createAgentRoutes } from "./agents/routes";
+import {
+  type AnnouncementStore,
+  createAnnouncementRoutes,
+} from "./announcements/routes";
 import {
   createActionAdapterRoutes,
   createApprovalRoutes,
@@ -53,6 +62,11 @@ import {
 import type { IdentityProviderStore } from "./auth/identity-provider-store";
 import { desktopAuthPage } from "./auth/native-browser";
 import {
+  createPasskeyProxyRoutes,
+  createPasskeyRoutes,
+} from "./auth/passkey-routes";
+import type { PasskeyStore, PasskeyVerifier } from "./auth/passkeys";
+import {
   createAttachmentRoutes,
   createChannelAttachmentRoutes,
 } from "./channels/attachments";
@@ -75,9 +89,13 @@ import type { SandboxedStore } from "./components/sandboxed";
 import { createSandboxedRoutes } from "./components/sandboxed-routes";
 import type { ComponentStore } from "./components/store";
 import type { ComputerGateway } from "./computer/gateway";
+import { createLocalComputerRoutes } from "./computer/local-routes";
+import type { LocalSidecar, LocalUseStore } from "./computer/local-use";
 import type { PageFrameStore } from "./computer/page-frames";
 import type { PolicyStore } from "./computer/policy-store";
 import { createComputerRoutes } from "./computer/routes";
+import { createSiteLoginRoutes } from "./computer/site-login-routes";
+import type { SiteLoginStore } from "./computer/site-logins";
 import { configuredAuthProviders, type DeploymentConfig } from "./config";
 import {
   type CredentialAdminService,
@@ -96,6 +114,7 @@ import type { DemonstrationStore } from "./demonstrations/store";
 import { mountDesktopConnectionFailure } from "./desktop-connection-failure";
 import { createTranscriptionProvider } from "./dictation/provider";
 import { createDictationRoutes } from "./dictation/routes";
+import { createSurveyRoutes, type SurveyStore } from "./feedback/survey-routes";
 import type { HostAccessBroker } from "./host-access/broker";
 import { createHostAccessRoutes } from "./host-access/routes";
 import { createIntelligenceClient } from "./intelligence-client";
@@ -110,17 +129,31 @@ import {
   createNotificationRoutes,
   type NotificationStore,
 } from "./notifications/routes";
+import type { KnowledgeStore } from "./pages/knowledge";
 import type { PdfStore } from "./pages/pdf-store";
 import type { ReviewStore } from "./pages/review-routes";
-import { createCanonicalPageRoutes, createPageRoutes } from "./pages/routes";
+import {
+  createCanonicalPageRoutes,
+  createKnowledgeRoutes,
+  createPageRoutes,
+} from "./pages/routes";
+import { createEmailIngestionHook } from "./pages/space-tools";
 import type { PageStore } from "./pages/store";
 import { parsePageLimit } from "./paging";
+import { createAutomationHealthStore } from "./parity/automation";
+import { createAutomationRoutes } from "./parity/automation-routes";
+import { createIMessageRoutes, createIMessageStore } from "./parity/imessage";
+import { createSlackScheduleStore } from "./parity/slack-schedule";
+import { createSlackScheduleRoutes } from "./parity/slack-schedule-routes";
+import type { Parity } from "./parity/wiring";
 import { createPasswordRoutes, createSignInRoutes } from "./passwords/routes";
 import type { SignInService } from "./passwords/service";
 import type { OnboardingStore } from "./people/onboarding";
 import { MAX_PAGE, type PeopleStore } from "./people/store";
+import type { PersonalContextReader } from "./personal-context";
 import type { AccountModeSwitch } from "./plugins/account-mode";
 import type { ComposioBroker } from "./plugins/broker";
+import { isJobRole } from "./plugins/marketplace";
 import { createPluginRoutes } from "./plugins/routes";
 import { createSharedUseRoutes } from "./plugins/shared-use-routes";
 import type { SharedUseStore } from "./plugins/shared-use-store";
@@ -150,10 +183,21 @@ import type { RoutineRunner } from "./routines/runner";
 import type { IntentRouter } from "./routing/classify";
 import { createRoutingRoutes } from "./routing/routes";
 import { createCoworkerRoutingService } from "./routing/service";
+import { createScmRoutes } from "./scm/routes";
+import type { ScmService } from "./scm/service";
 import { createSecurityHeaders } from "./security-headers";
+import {
+  createHostIMessageSender,
+  IMessageError,
+  imessageConfigFromEnv,
+} from "./sends/imessage";
 import { createTeamBotRoutes } from "./team-bots/routes";
 import type { TeamBots } from "./team-bots/team-bots";
 import { createAccessLog } from "./telemetry/access-log";
+import {
+  type ClientReportStore,
+  createClientReportRoutes,
+} from "./telemetry/client-reports";
 import { createHealthRoute } from "./telemetry/health";
 import { createMetricsRegistry, createMetricsRoute } from "./telemetry/metrics";
 import type { PackageStatusReader } from "./tenant-package";
@@ -168,9 +212,17 @@ import {
 } from "./user-instructions";
 import type { UserPreferencesStore } from "./user-preferences";
 import { userPreferencesRoutes } from "./user-preferences-routes";
+import { twilioVoiceConfigFromEnv } from "./voice/phone";
+import { createPhoneVoiceRoutes } from "./voice/phone-routes";
 import { createVoiceProvider } from "./voice/provider";
 import { createVoiceRoutes } from "./voice/routes";
 import type { VoiceSessionServices } from "./voice/session-routes";
+import { createTtsProvider } from "./voice/tts";
+import { createTtsRoutes } from "./voice/tts-routes";
+import {
+  type CloudSyncRouteDeps,
+  createCloudSyncRoutes,
+} from "./work/cloud-sync-routes";
 import {
   createFinanceRoutes,
   type FinanceRouteDeps,
@@ -179,6 +231,7 @@ import {
   createResearchRoutes,
   type ResearchRoutesDeps,
 } from "./work/research-routes";
+import type { WorkspaceContextStore } from "./workspace-context";
 
 /**
  * How much of a multipart body is boundary, headers and other fields rather than file.
@@ -211,7 +264,10 @@ const MULTIPART_FRAMING_ALLOWANCE = 64 * 1024;
  * door exists to stop is the 2GB body, and it still does.
  */
 export const UPLOAD_BODY_LIMIT_BYTES =
-  MAX_IMAGE_BYTES + MULTIPART_FRAMING_ALLOWANCE;
+  // G33: the largest single file the upload door accepts is now an inline video (36 MB), so the
+  // envelope ceiling is sized over that rather than over an 8 MB image.
+  Math.max(MAX_IMAGE_BYTES, MAX_VIDEO_INLINE_BYTES) +
+  MULTIPART_FRAMING_ALLOWANCE;
 
 /**
  * The ceiling on any request body this server has not put a smaller ceiling on.
@@ -233,7 +289,8 @@ export const UPLOAD_BODY_LIMIT_BYTES =
  * it. Now it is refused at the door with the same `{ error }` shape every other refusal here
  * speaks, and the memory it would have pinned stays unpinned.
  */
-const GLOBAL_BODY_LIMIT_BYTES = MAX_DICTATION_BYTES + 64 * 1024;
+const GLOBAL_BODY_LIMIT_BYTES =
+  Math.max(MAX_DICTATION_BYTES, UPLOAD_BODY_LIMIT_BYTES) + 64 * 1024;
 
 /**
  * One row for something an administrator did to somebody's access.
@@ -533,6 +590,12 @@ export function createApp(
     shared?: { modes: AccountModeSwitch; use: SharedUseStore };
     /** The private sign-in form and the Passwords vault. See passwords/service.ts. */
     passwords?: SignInService;
+    /** G13: the per-site logins vault the computer profile uses. See computer/site-logins.ts. */
+    siteLogins?: SiteLoginStore;
+    /** G11: the separate per-user opt-in gate for local computer use. See computer/local-use.ts. */
+    localComputerUse?: LocalUseStore;
+    /** G11: where a local action goes when the desktop app is connected. */
+    localSidecar?: () => LocalSidecar | null;
     delivery?: {
       authenticated: Omit<
         Parameters<typeof createDeliveryRoutes>[0],
@@ -540,7 +603,14 @@ export function createApp(
       >;
       webhooks: Parameters<typeof createDeliveryWebhookRoutes>[0];
     };
-    memory?: { store: MemoryStore; ingestion: MemoryIngestion };
+    memory?: {
+      store: MemoryStore;
+      ingestion: MemoryIngestion;
+      /** G15: the personal profile served at GET /api/memory/context. */
+      personalContext?: PersonalContextReader;
+      /** G16: the desktop's app/window report at GET/PUT /api/memory/workspace. */
+      workspace?: WorkspaceContextStore;
+    };
     proactive?: { store: ProactiveStore; engine: ProactiveEngine };
     responsibilities?: {
       store: ResponsibilityStore;
@@ -570,7 +640,13 @@ export function createApp(
     pages?: {
       pages: PageStore & ReviewStore;
       pdf?: PdfStore;
+      /** G21: retrieval over pages, PDFs and attachments; mounts /api/knowledge. */
+      knowledge?: KnowledgeStore;
     };
+    /** SCM/PR integration (G26): allowlist, poll, CODEOWNERS, review drafts. See scm/routes.ts. */
+    scm?: ScmService;
+    /** Cloud file sync (G27): export pages/project notes to S3, OneDrive, Google Drive. */
+    cloudSync?: Omit<CloudSyncRouteDeps, "requireUser">;
   },
   /**
    * A client of the deployment's database, for the /health ping.
@@ -590,6 +666,39 @@ export function createApp(
    */
   governanceStore?: GovernanceStore,
   evidenceBundleStore?: EvidenceBundleStore,
+  /**
+   * G1–G8 parity modules: plan/goal loops, subagents, worktrees, the multi-agent dashboard,
+   * model routing, workflows/hooks, the side-question agent and run traces. Appended last for the
+   * positional reason above. Absent leaves the parity routes unmounted.
+   */
+  parity?: Parity,
+  /**
+   * G46 client telemetry: crash/ANR reports with acknowledgement replay. Appended last for the
+   * positional reason above. Absent leaves /api/client-reports unmounted.
+   */
+  clientReportStore?: ClientReportStore,
+  /**
+   * G42 feedback/surveys: categories with cooldowns. Appended last for the positional reason
+   * above. Absent leaves /api/surveys unmounted.
+   */
+  surveyStore?: SurveyStore,
+  /**
+   * G41 in-app announcements: operator-authored notices the signed-in app draws as a banner.
+   * Appended last for the positional reason above. Absent leaves /api/announcements unmounted.
+   */
+  announcementStore?: AnnouncementStore,
+  /**
+   * G37/G38 seats, spend caps, trials, org policy and service accounts. Appended last for the
+   * positional reason above. Absent leaves those admin routes unmounted.
+   */
+  enterpriseSettings?: EnterpriseSettingsStore,
+  /**
+   * G39 passkey store. Appended last for the positional reason above. Absent leaves the passkey
+   * routes and the sandbox passkey proxy unmounted.
+   */
+  passkeyStore?: PasskeyStore,
+  /** G39 WebAuthn verifier; absent refuses every registration/assertion rather than trusting one. */
+  passkeyVerifier?: PasskeyVerifier,
 ) {
   const app = new Hono<{ Variables: AppVariables }>();
   mountDesktopConnectionFailure(app, desktopHostToken);
@@ -679,6 +788,13 @@ export function createApp(
       generativeUi: config.generativeUi,
       transcription: Boolean(config.transcription),
       voice: Boolean(config.voice),
+      // G32: a spoken-reply provider is configured; the app shows the Speak button only then.
+      tts: Boolean(config.tts),
+      /*
+       * G42: the optional glass overlay experiment. Default off; the browser reads this flag and
+       * only draws the overlay when the deployment switched it on. Never a secret: a boolean.
+       */
+      glassOverlay: Boolean(config.glassOverlay),
       /*
        * Which identity providers this deployment can sign somebody in with.
        *
@@ -815,8 +931,50 @@ export function createApp(
   app.use("/api/*", createEnterpriseGate(requireUser));
   app.route(
     "/api/admin/enterprise",
-    createEnterpriseAdminRoutes(requireUser, governanceStore),
+    createEnterpriseAdminRoutes(
+      requireUser,
+      governanceStore,
+      enterpriseSettings,
+      {
+        ...(coworker?.scm
+          ? {
+              repoAllowlist: async () => {
+                const scm = coworker.scm;
+                if (!scm) return [];
+                return (await scm.listAllowlist()).map((row) => ({
+                  id: row.id,
+                  forge: row.forge,
+                  pattern: row.pattern,
+                  allowWrites: row.allowWrites,
+                }));
+              },
+            }
+          : {}),
+        ...(auditStore ? { auditStore } : {}),
+      },
+    ),
   );
+  // G39: passkey registration/management for any signed-in person (the sandbox proxy is mounted
+  // below, after `canUseBot` exists).
+  const passkeyDeps = passkeyStore
+    ? {
+        store: passkeyStore,
+        publicUrl: config.publicUrl,
+        ...(passkeyVerifier ? { verifier: passkeyVerifier } : {}),
+        ...(auditStore ? { auditStore } : {}),
+      }
+    : undefined;
+  if (passkeyDeps)
+    app.route("/api/passkeys", createPasskeyRoutes(passkeyDeps, requireUser));
+  // G37: a signed-in person's own usage bar and upgrade hint (read-only; writes stay admin-only).
+  if (enterpriseSettings && governanceStore)
+    app.route(
+      "/api/me/enterprise",
+      createMyEnterpriseRoutes(
+        { settings: enterpriseSettings, governance: governanceStore },
+        requireUser,
+      ),
+    );
   // Org SSO wizard: validates the form and forwards to Better Auth's admin-guarded, audited
   // `/api/auth/sso/register`. Registration and secret storage stay in one place.
   app.route(
@@ -860,6 +1018,38 @@ export function createApp(
         ? async (agentId) =>
             (await learning.status?.(agentId))?.configured ?? false
         : undefined,
+    ),
+  );
+  /*
+   * G32 phone voice: outbound Twilio calls bridged to the deployment's realtime voice provider.
+   * Guarded when unavailable — no TWILIO_VOICE_FROM or no realtime voice leaves every call route
+   * answering 503 (see voice/phone.ts).
+   */
+  if (attachmentDatabase) {
+    app.route(
+      "/api/voice/phone",
+      createPhoneVoiceRoutes(
+        {
+          twilio: twilioVoiceConfigFromEnv(process.env),
+          realtime: config.voice,
+          database: attachmentDatabase,
+        },
+        requireUser,
+      ),
+    );
+  }
+  /*
+   * G32 speak replies (TTS): its own credential (ORBO_TTS_*). Absent leaves the routes answering
+   * 503 and /api/capabilities reporting `tts: false`, so the app hides the Speak button.
+   */
+  app.route(
+    "/api/tts",
+    createTtsRoutes(
+      {
+        provider: config.tts ? createTtsProvider(config.tts) : undefined,
+        ...(attachmentDatabase ? { database: attachmentDatabase } : {}),
+      },
+      requireUser,
     ),
   );
 
@@ -957,11 +1147,36 @@ export function createApp(
     }
 
     const body = (await context.req.json().catch(() => undefined)) as
-      | { step?: unknown; completed?: unknown }
+      | { step?: unknown; completed?: unknown; role?: unknown }
       | undefined;
+
+    /*
+     * The job role picked in the wizard (G23), stored in the person's preferences so the Plugins
+     * page can recommend connectors for it. A role name the marketplace does not know is refused
+     * rather than stored: an unknown value would silently match no pack.
+     */
+    if (body?.role !== undefined) {
+      if (typeof body.role !== "string" || !isJobRole(body.role)) {
+        return context.json(
+          { error: "role must be one of the marketplace roles." },
+          400,
+        );
+      }
+      if (userPreferences) {
+        await userPreferences.patch(context.var.actor.id, {
+          jobRole: body.role,
+        });
+      }
+    }
 
     if (body?.completed === true) {
       await onboardingStore.complete(context.var.actor.id);
+    } else if (
+      body?.role !== undefined &&
+      body?.step === undefined &&
+      body?.completed === undefined
+    ) {
+      // A role-only update: nothing else to move.
     } else if (
       typeof body?.step === "number" &&
       Number.isInteger(body.step) &&
@@ -1594,6 +1809,14 @@ export function createApp(
         (await agentProfileStore.get(actor, botId)) !== null
     : async () => true;
 
+  // G39: the sandbox passkey proxy a Bot's page uses; mounted after `canUseBot` so it can check
+  // the Bot is the caller's own.
+  if (passkeyDeps)
+    app.route(
+      "/api/computers/passkey",
+      createPasskeyProxyRoutes(passkeyDeps, requireUser, canUseBot),
+    );
+
   // The Bot computer. Acting on a page needs the gateway and the policy it enforces, so both arrive
   // together or the routes are not mounted. An ungoverned computer is not a reduced feature. It is
   // the one shape of this feature that must not exist.
@@ -1668,6 +1891,11 @@ export function createApp(
         // stores as running at this address — can be told apart from one a person hosts.
         config.managedAgent?.endpoint?.toString(),
         coworker?.shared?.use,
+        // G38: public-share restriction. Fails closed when the policy cannot be read.
+        enterpriseSettings
+          ? async () =>
+              !(await enterpriseSettings.orgPolicy()).publicShareRestricted
+          : undefined,
       ),
     );
     // Choosing a coworker for an untagged message needs the same permission-filtered roster the
@@ -1758,7 +1986,7 @@ export function createApp(
             {
               // The same rounding as `megabytes` in channels/attachments.ts, so the door and the
               // handler name one limit in one voice.
-              error: `That upload is larger than the ${(MAX_IMAGE_BYTES / (1024 * 1024)).toFixed(0)}MB limit.`,
+              error: `That upload is larger than the ${(Math.max(MAX_IMAGE_BYTES, MAX_VIDEO_INLINE_BYTES) / (1024 * 1024)).toFixed(0)}MB limit.`,
             },
             413,
           ),
@@ -1766,7 +1994,17 @@ export function createApp(
     );
     channelAttachments.route(
       "/",
-      createChannelAttachmentRoutes(attachmentDatabase, requireUser),
+      createChannelAttachmentRoutes(
+        attachmentDatabase,
+        requireUser,
+        coworker?.pages?.pdf && coworker.pages.knowledge
+          ? createEmailIngestionHook({
+              pdf: coworker.pages.pdf,
+              knowledge: coworker.pages.knowledge,
+              ...(auditStore ? { auditStore } : {}),
+            })
+          : undefined,
+      ),
     );
     app.route("/api/channels", channelAttachments);
 
@@ -1853,6 +2091,21 @@ export function createApp(
       createPasswordRoutes(coworker.passwords, requireUser),
     );
   }
+  // G13: per-site logins vault for the computer profile; passwords are write-only.
+  if (coworker?.siteLogins)
+    app.route(
+      "/api/site-logins",
+      createSiteLoginRoutes(coworker.siteLogins, requireUser),
+    );
+  // G11: local computer use opt-in gate and audited local actions.
+  if (coworker?.localComputerUse)
+    app.route(
+      "/api/local-computer",
+      createLocalComputerRoutes(coworker.localComputerUse, requireUser, {
+        ...(coworker.localSidecar ? { sidecar: coworker.localSidecar } : {}),
+        ...(auditStore ? { auditStore } : {}),
+      }),
+    );
   if (coworker?.proactive)
     app.route(
       "/api/proactive",
@@ -1869,6 +2122,14 @@ export function createApp(
         coworker.memory.store,
         coworker.memory.ingestion,
         requireUser,
+        {
+          ...(coworker.memory.personalContext
+            ? { personalContext: coworker.memory.personalContext }
+            : {}),
+          ...(coworker.memory.workspace
+            ? { workspace: coworker.memory.workspace }
+            : {}),
+        },
       ),
     );
   if (coworker?.responsibilities) {
@@ -1916,6 +2177,135 @@ export function createApp(
       createTurnFeedbackRoutes(coworker.turnFeedback, requireUser),
     );
 
+  // G46: client crash/ANR reports with acknowledgement replay (spill -> ack -> replay).
+  if (clientReportStore)
+    app.route(
+      "/api/client-reports",
+      createClientReportRoutes(clientReportStore, requireUser),
+    );
+
+  // G42: feedback/survey categories with cooldowns.
+  if (surveyStore)
+    app.route("/api/surveys", createSurveyRoutes(surveyStore, requireUser));
+
+  // G41: in-app announcements, admin-authored and read by every signed-in caller.
+  if (announcementStore)
+    app.route(
+      "/api/announcements",
+      createAnnouncementRoutes(announcementStore, requireUser),
+    );
+
+  /*
+   * G31 automation model class + fatigue/backoff metrics: one router, built from the database.
+   * Only an administrator reads the whole deployment; a plain caller is owner-scoped (see
+   * parity/automation-routes.ts).
+   */
+  if (attachmentDatabase)
+    app.route(
+      "/api/automations",
+      createAutomationRoutes(
+        {
+          health: createAutomationHealthStore(attachmentDatabase),
+          isAdmin: async (userId) => {
+            if (!roleRepository) return false;
+            const roles = await roleRepository.rolesForUser(userId);
+            return roles.includes("admin");
+          },
+        },
+        requireUser,
+      ),
+    );
+  /*
+   * G30 scheduled Slack messages: `configured` says whether a Slack bot token sender exists, so
+   * the screen explains why scheduling is unavailable instead of failing on submit. Slack posts
+   * the message itself at its scheduled time (`chat.scheduleMessage`); see parity/slack-schedule.ts.
+   */
+  if (attachmentDatabase) {
+    const slackScheduleSender =
+      coworker?.delivery?.authenticated.slackSender &&
+      process.env.ORBO_SLACK_SCHEDULE_CHANNEL?.trim()
+        ? coworker.delivery.authenticated.slackSender
+        : undefined;
+    app.route(
+      "/api/slack/schedules",
+      createSlackScheduleRoutes(
+        {
+          store: createSlackScheduleStore(attachmentDatabase),
+          ...(slackScheduleSender ? { sender: slackScheduleSender } : {}),
+          configured: Boolean(slackScheduleSender),
+        },
+        requireUser,
+      ),
+    );
+  }
+  /*
+   * G36 iMessage / Messages surface: available only on a macOS desktop deployment with a
+   * Messages hook; on any other host every send answers 503 with `available: false`. The hook is
+   * injected by the desktop shell; a hosted deployment has none, so the surface is read-only
+   * history (empty) rather than a queued send nobody can perform.
+   */
+  if (attachmentDatabase) {
+    const imessageConfig = imessageConfigFromEnv(process.env);
+    const imessageSender = imessageConfig
+      ? createHostIMessageSender(imessageConfig)
+      : undefined;
+    /*
+     * G36 guarded: a macOS desktop bridge (ORBO_DESKTOP_IMESSAGE_URL, loopback only) means the
+     * surface exists on this deployment. Without it the route is still mounted for read-only
+     * history, and the platform is reported as whatever the deployment actually runs on.
+     */
+    app.route(
+      "/api/imessage",
+      createIMessageRoutes(
+        {
+          store: createIMessageStore(attachmentDatabase),
+          ...(imessageSender ? { platform: "darwin" } : {}),
+          ...(imessageSender
+            ? {
+                bridge: {
+                  send: async ({ handle, text }) => {
+                    try {
+                      await imessageSender.send({ to: handle, text });
+                      return { sent: true };
+                    } catch (error) {
+                      // A bridge that answered "not available" (Mac not signed in, osascript
+                      // missing) is the guarded state, not a failed send.
+                      if (
+                        error instanceof IMessageError &&
+                        /not available|osascript|Messages/i.test(error.message)
+                      ) {
+                        return null;
+                      }
+                      return {
+                        sent: false,
+                        error:
+                          error instanceof IMessageError
+                            ? error.message
+                            : "The Messages hook could not send the message.",
+                      };
+                    }
+                  },
+                },
+              }
+            : {}),
+        },
+        requireUser,
+      ),
+    );
+  }
+
+  // G1–G8 parity routes. Each router is built by `buildParity` in server/src/parity/wiring.ts.
+  if (parity) {
+    app.route("/api/plan", parity.routes.plan(requireUser));
+    app.route("/api/subagents", parity.routes.subagents(requireUser));
+    app.route("/api/worktrees", parity.routes.worktrees(requireUser));
+    app.route("/api/agents/dashboard", parity.routes.dashboard(requireUser));
+    app.route("/api/model-routes", parity.routes.models(requireUser));
+    app.route("/api/workflows", parity.routes.workflows(requireUser));
+    app.route("/api/side-questions", parity.routes.sideQuestion(requireUser));
+    app.route("/api/traces", parity.routes.traces(requireUser));
+  }
+
   /*
    * The signed-in person's own spend (manager dashboard Usage card). Rides the governance
    * store's usage_metering summary, scoped to the caller — never the admin deployment view.
@@ -1943,12 +2333,38 @@ export function createApp(
   if (coworker?.pages) {
     app.route(
       "/api/spaces",
-      createPageRoutes({ ...coworker.pages, auditStore }, requireUser),
+      createPageRoutes(
+        {
+          ...coworker.pages,
+          auditStore,
+          ...(coworker.pages.knowledge
+            ? { knowledge: coworker.pages.knowledge }
+            : {}),
+        },
+        requireUser,
+      ),
     );
     app.route(
       "/api/pages",
-      createCanonicalPageRoutes({ ...coworker.pages, auditStore }, requireUser),
+      createCanonicalPageRoutes(
+        {
+          ...coworker.pages,
+          auditStore,
+          ...(coworker.pages.knowledge
+            ? { knowledge: coworker.pages.knowledge }
+            : {}),
+        },
+        requireUser,
+      ),
     );
+    if (coworker.pages.knowledge)
+      app.route(
+        "/api/knowledge",
+        createKnowledgeRoutes(
+          { knowledge: coworker.pages.knowledge, auditStore },
+          requireUser,
+        ),
+      );
   }
 
   /*
@@ -1970,6 +2386,37 @@ export function createApp(
     app.route(
       "/api/research",
       createResearchRoutes(coworker.research, requireUser),
+    );
+
+  /*
+   * SCM/PR integration (G26). Absent leaves the route unmounted, the same degraded shape as
+   * research above: a deployment with no forge configured has no SCM surface.
+   */
+  if (coworker?.scm)
+    app.route(
+      "/api/scm",
+      createScmRoutes(
+        coworker.scm,
+        requireUser,
+        // G38: a read-scoped service account may list the allowlist and poll repos; writes stay
+        // admin-only inside the routes.
+        enterpriseSettings
+          ? {
+              settings: enterpriseSettings,
+              ...(auditStore ? { auditStore } : {}),
+            }
+          : undefined,
+      ),
+    );
+
+  /*
+   * Cloud file sync (G27). Absent leaves the route unmounted; a sink that is not configured is
+   * refused by the route itself with the sentence naming what to set.
+   */
+  if (coworker?.cloudSync)
+    app.route(
+      "/api/cloud-sync",
+      createCloudSyncRoutes(coworker.cloudSync, requireUser),
     );
 
   if (componentStore) {

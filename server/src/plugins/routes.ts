@@ -20,6 +20,7 @@ import {
 } from "./broker";
 import { CATALOGUE, catalogueEntry } from "./catalogue";
 import { toolkitOf, vendorSentence } from "./composio";
+import { JOB_ROLES, recommendedForRole, rolePack } from "./marketplace";
 import {
   authorizationUrlFor,
   type ConnectOrigin,
@@ -246,6 +247,26 @@ export function createPluginRoutes(
     return owner === actor.id ? null : `${slug} is somebody else's skill.`;
   }
 
+  /**
+   * The marketplace packs (G23): role starter prompts and recommended connectors. Static build
+   * content, so any signed-in person may read it — the onboarding wizard and the Plugins page both
+   * use it, and it says nothing about this deployment.
+   */
+  routes.get("/marketplace", requireUser, async (context) =>
+    context.json({
+      roles: JOB_ROLES.map((role) => {
+        const pack = rolePack(role);
+        return {
+          role,
+          label: pack?.label ?? role,
+          summary: pack?.summary ?? "",
+          starterPrompts: pack?.starterPrompts ?? [],
+          recommended: recommendedForRole(role),
+        };
+      }),
+    }),
+  );
+
   /** Everything the Plugins page draws: the catalogue, what is added, and the skills. */
   routes.get("/", requireUser, async (context) =>
     context.json({
@@ -263,6 +284,12 @@ export function createPluginRoutes(
          */
         auth: entry.auth.kind,
         perInstance: entry.host === null,
+        // Marketplace metadata (G23): the shelf, the roles it is recommended for, and whether the
+        // vendor's own OAuth discovery handles sign-in (no client id pasted in).
+        ...(entry.category ? { category: entry.category } : {}),
+        ...(entry.roles ? { roles: entry.roles } : {}),
+        ...(entry.hostedOAuth ? { hostedOAuth: true } : {}),
+        ...(entry.instructions ? { instructions: entry.instructions } : {}),
       })),
       /*
        * Whether a Bot with no credential of its own can still call a tool back.
@@ -594,6 +621,97 @@ export function createPluginRoutes(
     if (wasShared)
       await shared?.modes.forgetRule(serverId, context.var.actor.id);
     return context.json({ ok: true });
+  });
+
+  /**
+   * Per-server custom instructions and retry/timeout policy (G24). Administrator-only.
+   *
+   * Body: `{ customInstructions?: string, retryPolicy?: { maxRetries?, retryDelayMs?, timeoutMs? } | null }`.
+   * At least one field is required. `customInstructions` is capped at 2,000 characters; the policy
+   * is clamped to the shipped bounds by the store. Both are audited as a configuration change.
+   */
+  routes.put("/servers/:id/options", requireUser, async (context) => {
+    const forbidden = requireAdmin(context);
+    if (forbidden) return forbidden;
+    const body = (await context.req.json().catch(() => null)) as {
+      customInstructions?: unknown;
+      retryPolicy?: unknown;
+    } | null;
+    if (!body || typeof body !== "object") {
+      return context.json(
+        { error: "Send customInstructions, retryPolicy, or both." },
+        400,
+      );
+    }
+    if (
+      body.customInstructions !== undefined &&
+      typeof body.customInstructions !== "string"
+    ) {
+      return context.json({ error: "Custom instructions are text." }, 400);
+    }
+    if (
+      body.customInstructions === undefined &&
+      body.retryPolicy === undefined
+    ) {
+      return context.json(
+        { error: "Send customInstructions, retryPolicy, or both." },
+        400,
+      );
+    }
+    try {
+      await store.setServerOptions({
+        serverId: context.req.param("id"),
+        ...(body.customInstructions !== undefined
+          ? { customInstructions: body.customInstructions }
+          : {}),
+        ...(body.retryPolicy !== undefined
+          ? { retryPolicy: body.retryPolicy }
+          : {}),
+        by: context.var.actor.id,
+      });
+      return context.json({ ok: true });
+    } catch (error) {
+      if (
+        error instanceof CatalogueEntryUnknownError ||
+        error instanceof CustomServerRefusedError
+      ) {
+        return context.json({ error: error.message }, 400);
+      }
+      if (isDeploymentFault(error)) {
+        return context.json({ error: deploymentFaultSentence(error) }, 409);
+      }
+      throw error;
+    }
+  });
+
+  /**
+   * A cheap reachability probe for one server (G24): lists its tools with the server's retry
+   * policy and says whether a failure looks like a missing/expired credential. Administrator-only;
+   * does not change the stored tool list or `lastError`.
+   */
+  routes.post("/servers/:id/probe", requireUser, async (context) => {
+    const forbidden = requireAdmin(context);
+    if (forbidden) return forbidden;
+    const serverId = context.req.param("id");
+    try {
+      const address = await store.serverAddress(serverId);
+      if (!address) {
+        return context.json(
+          { error: new CatalogueEntryUnknownError(serverId).message },
+          404,
+        );
+      }
+      const result = await store.probeServer(serverId);
+      return context.json({ serverId, ...result });
+    } catch (error) {
+      if (error instanceof CatalogueEntryUnknownError) {
+        return context.json({ error: error.message }, 404);
+      }
+      if (isDeploymentFault(error)) {
+        return context.json({ error: deploymentFaultSentence(error) }, 409);
+      }
+      throw error;
+    }
   });
 
   /**
@@ -1855,17 +1973,47 @@ export function createPluginRoutes(
      */
     const returnTo =
       context.req.query("returnTo") === "admin" ? "admin" : "settings";
-
+    /*
+     * Hosted OAuth (G24): an entry with `hostedOAuth` signs in through the MCP host's own OAuth
+     * discovery (RFC 9728 / RFC 7591), so no client id is pasted in. The callback is still this
+     * deployment's `/api/plugins/oauth/callback`, and the attempt row below is what makes a
+     * replayed callback a failure rather than a second consent.
+     */
     const verifier = createVerifier();
+    const redirectUri = redirectUriFor(connect.publicUrl);
+    const state = await sealConnectState(
+      { userId: context.var.actor.id, serverId, verifier, returnTo },
+      connect.encryptionKey,
+    );
+    /*
+     * The attempt row (G24): minted before the person leaves, consumed exactly once by the callback.
+     * It is the replay guard for a hosted OAuth callback: a second delivery of the same state after
+     * the grant was stored finds the attempt consumed and is answered as a failure instead of
+     * opening a second consent for the same row. A store without the method (a test stub) simply
+     * keeps the sealed-state-only behaviour.
+     */
+    if (store.createOauthAttempt) {
+      try {
+        await store.createOauthAttempt({
+          serverId,
+          userId: context.var.actor.id,
+          sealedVerifier: state,
+          returnTo,
+          ttlMs: 24 * 60 * 60 * 1000,
+        });
+      } catch (error) {
+        if (isDeploymentFault(error)) {
+          return context.json({ error: deploymentFaultSentence(error) }, 409);
+        }
+        throw error;
+      }
+    }
     return context.json({
       authorizationUrl: authorizationUrlFor({
         auth: entry.auth,
         clientId: client.clientId,
-        redirectUri: redirectUriFor(connect.publicUrl),
-        state: await sealConnectState(
-          { userId: context.var.actor.id, serverId, verifier, returnTo },
-          connect.encryptionKey,
-        ),
+        redirectUri,
+        state,
         codeChallenge: challengeFor(verifier),
       }),
     });
@@ -2270,11 +2418,24 @@ export function createPluginRoutes(
      */
     try {
       const code = context.req.query("code");
-      const state = await readConnectState(
-        context.req.query("state") ?? "",
-        connect.encryptionKey,
-      );
+      const rawState = context.req.query("state") ?? "";
+      const state = await readConnectState(rawState, connect.encryptionKey);
       if (!code || !state) return context.redirect(failed);
+
+      /*
+       * Hosted OAuth callback replay guard (G24): the attempt minted by the connect route is
+       * consumed exactly once, here, before the code is redeemed. A replayed or reordered callback
+       * (or one whose attempt expired after 24 h) is answered as a failure and writes nothing.
+       * A store without the methods (a route test stub) keeps the sealed-state-only behaviour.
+       */
+      if (store.consumeOauthAttempt) {
+        const attempt = await store.consumeOauthAttempt({
+          serverId: state.serverId,
+          userId: state.userId,
+          sealedVerifier: rawState,
+        });
+        if (!attempt) return context.redirect(failed);
+      }
 
       /*
        * Is the person in the state still somebody here?

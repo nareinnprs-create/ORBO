@@ -231,9 +231,23 @@ describe("every curated entry is asked which credential it takes", () => {
       const kind = serverCredentialKind(entry);
       // Per-instance entries carry no fixed host: the caller names the loopback bridge, and the
       // anchored pattern keeps it there. Without a host the store cannot resolve the entry at all.
-      const instanceHost = entry.hostPattern
-        ? "http://127.0.0.1:4310"
-        : undefined;
+      // Per-instance entries carry no fixed host: the test supplies a host its pattern admits
+      // (loopback bridge for the local-process entries; a tenant host for the SaaS patterns).
+      const instanceHost = !entry.hostPattern
+        ? undefined
+        : entry.hostPattern.includes("127\\.0\\.0\\.1")
+          ? "http://127.0.0.1:4310"
+          : entry.hostPattern.includes("myworkday")
+            ? "https://acme.myworkday.com"
+            : entry.hostPattern.includes("zohocrm")
+              ? "https://claude-zohocrm.zohomcp.com"
+              : entry.hostPattern.includes("zohomcp")
+                ? "https://claude-zohobooks.zohomcp.com"
+                : entry.hostPattern.includes("sharepoint")
+                  ? "https://acme.sharepoint.com"
+                  : entry.hostPattern.includes("zoom")
+                    ? "https://mcp.zoom.us"
+                    : "https://example.test";
 
       if (kind === null) {
         // Takes none from the caller, so any id is refused, including one of the right kind.

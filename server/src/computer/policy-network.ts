@@ -22,7 +22,7 @@ import {
   parseEgressRules,
 } from "../../../agent-orbo-computer/src/egress";
 import type { NetworkPolicyRow } from "../admin/settings-store";
-import type { ComputerProvider } from "./provider";
+import { type ComputerProvider, pushParityOverHttp } from "./provider";
 
 export type { EgressPolicy, EgressRule };
 export { DEFAULT_EGRESS_DESTINATIONS, egressDecision, parseEgressRules };
@@ -148,6 +148,13 @@ export function withPolicyPushOnWake(
     policyForBot: (
       botId: string,
     ) => Promise<EgressPolicy | undefined> | undefined;
+    /** G9: the per-Bot parity controls pushed on the same wake as the network policy. */
+    parityForBot?: (
+      botId: string,
+    ) =>
+      | { tunnel?: boolean; forever?: boolean }
+      | undefined
+      | Promise<{ tunnel?: boolean; forever?: boolean } | undefined>;
     token?: string;
     fetchImpl?: typeof fetch;
   },
@@ -172,6 +179,12 @@ export function withPolicyPushOnWake(
         ...(options.token ? { token: options.token } : {}),
         ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
       });
+      const parity = await options.parityForBot?.(botId);
+      if (parity)
+        await pushParityOverHttp(url, botId, parity, {
+          ...(options.token ? { token: options.token } : {}),
+          ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+        }).catch(() => undefined);
       pushed.set(botId, { run, at: Date.now() });
     } catch (error) {
       console.warn(

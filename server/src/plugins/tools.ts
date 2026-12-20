@@ -125,6 +125,12 @@ export function grantedToolGuidance(
    * connector existed, the Bot simply was not on it, and nothing said so.
    */
   connectedButNotHeld: readonly string[] = [],
+  /**
+   * Per-server guidance (G24): the catalogue's shipped governance note plus the deployment's
+   * custom instructions, keyed by server id. Appended under the held-tools list so a Bot holding a
+   * server's tools reads what this deployment wants it to know about them.
+   */
+  instructionsByServer: Readonly<Record<string, string>> = {},
 ): string {
   if (tools.length === 0 && connectedButNotHeld.length === 0) return "";
 
@@ -177,6 +183,9 @@ export function grantedToolGuidance(
           "access, and the thing that is missing is yours, not theirs.",
         ]
       : []),
+    ...Object.entries(instructionsByServer)
+      .filter(([server, text]) => text.trim() !== "" && held.includes(server))
+      .map(([server, text]) => `Instructions for ${server}: ${text.trim()}`),
     ...(researchConnector
       ? [
           `Parallel provides public-web search and extraction: ${researchTools.map((tool) => tool.name).join(" and ")} discover sources and read selected pages.`,
@@ -290,6 +299,27 @@ export async function grantedTools(options: {
  * the skills are the index a run is narrowed against. Both come from `listForAgent`, and both are
  * read fresh for the same reason: a grant added a minute ago has to count on the next run.
  */
+/**
+ * Per-server guidance for every connector this deployment has (G24): the catalogue's shipped
+ * governance note, then the deployment's custom instructions on the row. Empty values omitted, so
+ * a server with neither adds nothing to a Bot's prompt.
+ */
+export async function serverInstructionsFor(
+  store: Pick<PluginStore, "listServers">,
+): Promise<Record<string, string>> {
+  const out: Record<string, string> = {};
+  for (const server of await store.listServers()) {
+    const parts = [
+      server.catalogueInstructions,
+      server.customInstructions,
+    ].filter(
+      (part): part is string => typeof part === "string" && part.trim() !== "",
+    );
+    if (parts.length > 0) out[server.id] = parts.join("\n");
+  }
+  return out;
+}
+
 export async function grantedSkills(options: {
   store: PluginStore;
   botId: string;

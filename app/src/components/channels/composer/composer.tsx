@@ -726,6 +726,9 @@ export function Composer({
    */
   const stagedCount = useRef(0);
 
+  /** G33: how many of the staged attachments are videos (the 5-per-message video cap). */
+  const stagedVideoCount = useRef(0);
+
   /**
    * How many accepted files are between `stageFiles` and their placeholders.
    *
@@ -745,6 +748,9 @@ export function Composer({
   useEffect(() => {
     if (staging.current === 0) {
       stagedCount.current = staged.length;
+      stagedVideoCount.current = staged.filter(
+        (attachment) => stagedModality(attachment) === "video",
+      ).length;
     }
   });
 
@@ -778,6 +784,9 @@ export function Composer({
         // see `queuedAttachmentCount`. Without the second half the client accepts a pick the
         // server then refuses with a 409 the person was given no chance to avoid.
         alreadyStaged: stagedCount.current + queuedAttachmentCount,
+        // G33: videos are capped separately (5 per message); staged videos are counted off the
+        // strip, the same set the composer shows.
+        alreadyStagedVideos: stagedVideoCount.current,
       });
       if (screened.rejected.length > 0) {
         setRejected((current) => [...current, ...screened.rejected]);

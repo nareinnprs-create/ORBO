@@ -46,6 +46,8 @@ export type ArtifactRecord = {
   fields: PdfFieldValue[];
   source: string;
   parentId: string | null;
+  /** G19: the channel attachment an emailed PDF arrived in on, when it did. */
+  sourceAttachmentId?: string | null;
   createdAt: string;
 };
 
@@ -59,6 +61,24 @@ export type PdfReceipt = {
   createdAt: string;
 };
 
+export type KnowledgeHit = {
+  chunkId: string;
+  sourceType: "page" | "pdf" | "attachment";
+  sourceId: string;
+  title: string;
+  spaceId: string | null;
+  spaceName: string | null;
+  url: string;
+  excerpt: string;
+  score: number;
+};
+
+export type KnowledgeStats = {
+  chunks: number;
+  byType: Record<"page" | "pdf" | "attachment", number>;
+  indexedAt: string | null;
+};
+
 export const pagesKeys = {
   all: ["pages"] as const,
   spaces: () => [...pagesKeys.all, "spaces"] as const,
@@ -69,6 +89,8 @@ export const pagesKeys = {
   files: (spaceId: string) => [...pagesKeys.all, "files", spaceId] as const,
   file: (spaceId: string, fileId: string) =>
     [...pagesKeys.all, "file", spaceId, fileId] as const,
+  knowledge: (query: string, spaceId?: string) =>
+    [...pagesKeys.all, "knowledge", spaceId ?? "", query] as const,
 };
 
 export function spacesQueryOptions() {
@@ -119,6 +141,19 @@ export function filesQueryOptions(spaceId: string) {
     queryFn: async (): Promise<ArtifactRecord[]> =>
       client(`/api/spaces/${encodeURIComponent(spaceId)}/files`, "files", {
         fallback: "Could not load documents",
+      }),
+  });
+}
+
+/** G21: lexical retrieval over pages, PDFs and attachments, with citations. */
+export function knowledgeSearchQueryOptions(query: string, spaceId?: string) {
+  const params = new URLSearchParams({ q: query });
+  if (spaceId) params.set("spaceId", spaceId);
+  return queryOptions({
+    queryKey: pagesKeys.knowledge(query, spaceId),
+    queryFn: async (): Promise<KnowledgeHit[]> =>
+      client(`/api/knowledge/search?${params.toString()}`, "hits", {
+        fallback: "Could not search this space",
       }),
   });
 }

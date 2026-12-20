@@ -22,6 +22,12 @@ import {
   workItems,
 } from "../db/schema";
 import { DEFAULT_MAX_ATTEMPTS, type WorkQueue } from "../work/queue";
+import {
+  intentContent,
+  intentEvidenceCount,
+  type MemoryIntent,
+  mineIntents,
+} from "./intents";
 import type { MemoryMiner } from "./miner";
 import type { MemoryStore } from "./store";
 import { MemoryRefusedError } from "./types";
@@ -255,20 +261,46 @@ async function mineOne(
   const facts = await options.mine(excerpt);
   if (facts === null) return "nothing to mine";
 
-  for (const fact of facts.slice(0, MAX_FACTS_PER_RUN)) {
-    const content = oneLine(fact, 500);
-    if (!content) continue;
-    try {
-      await options.memories.formMemory(ownerId, {
-        agentId,
-        content,
-        sourceApp: channelName,
-        ...(lastMessageAt ? { observedAt: lastMessageAt } : {}),
-      });
-    } catch (error) {
-      // One fact the model phrased too long or too strangely is skipped, not the whole attempt:
-      // the other facts stand, and the cursor moves so the model is not asked the same thing twice.
-      if (!(error instanceof MemoryRefusedError)) throw error;
+  /*
+   * Memory v2: the same answer is read as structured intents when it carries them, put through the
+   * evidence standard (a quote that is actually in the transcript, a real occurrence count), and
+   * stored as mined memories whose evidence ranks them in every Bot's context. An answer in the
+   * older `facts` shape still stores as ordinary Bot-formed facts, so nothing already mined is lost.
+   */
+  const rawIntents = await intentsOf(options, excerpt);
+  const intents: MemoryIntent[] = mineIntents(rawIntents, excerpt);
+  if (rawIntents.length > 0) {
+    for (const intent of intents.slice(0, MAX_FACTS_PER_RUN)) {
+      const content = oneLine(intentContent(intent), 500);
+      if (!content) continue;
+      try {
+        await options.memories.mineMemory(ownerId, {
+          agentId,
+          content,
+          sourceApp: channelName,
+          evidenceCount: intentEvidenceCount(intent),
+          ...(lastMessageAt ? { observedAt: lastMessageAt } : {}),
+        });
+      } catch (error) {
+        if (!(error instanceof MemoryRefusedError)) throw error;
+      }
+    }
+  } else {
+    for (const fact of facts.slice(0, MAX_FACTS_PER_RUN)) {
+      const content = oneLine(fact, 500);
+      if (!content) continue;
+      try {
+        await options.memories.formMemory(ownerId, {
+          agentId,
+          content,
+          sourceApp: channelName,
+          ...(lastMessageAt ? { observedAt: lastMessageAt } : {}),
+        });
+      } catch (error) {
+        // One fact the model phrased too long or too strangely is skipped, not the whole attempt:
+        // the other facts stand, and the cursor moves so the model is not asked the same thing twice.
+        if (!(error instanceof MemoryRefusedError)) throw error;
+      }
     }
   }
 
@@ -288,6 +320,27 @@ async function mineOne(
       });
   }
   return "mined";
+}
+
+/**
+ * The structured intents behind the same model answer, when the answer carries them.
+ *
+ * `options.mine` is the only seam a deployment and the tests inject, so the structured pass goes
+ * through it when it exposes `.intents` (as the production miner does) and otherwise reads the
+ * plain `facts` it answered as ordinary intents with no quote to stand on — which the evidence
+ * standard then refuses, leaving the older path below to store them exactly as before.
+ */
+async function intentsOf(
+  options: MemoryMiningOptions,
+  excerpt: string,
+): Promise<MemoryIntent[]> {
+  const structured = (
+    options.mine as MemoryMiner & {
+      intents?: (excerpt: string) => Promise<MemoryIntent[] | null>;
+    }
+  ).intents;
+  if (structured) return (await structured(excerpt)) ?? [];
+  return [];
 }
 
 /*

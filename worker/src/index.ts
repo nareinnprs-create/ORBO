@@ -18,6 +18,7 @@
  * lets a phase's error reach the top and take the process down.
  */
 import { createDatabase } from "../../server/src/db/client";
+import { createAutomationHealthStore } from "../../server/src/parity/automation";
 import { createRoutineStore } from "../../server/src/routines/store";
 import {
   dispatchClaimedRoutines,
@@ -127,7 +128,14 @@ async function dispatch(routineRunId: string): Promise<void> {
   }
 }
 
-const options: RoutineSweepOptions = { routineStore, queue, dispatch, owner };
+const options: RoutineSweepOptions = {
+  routineStore,
+  queue,
+  dispatch,
+  owner,
+  // G31: a failing routine's next occurrence waits its backoff delay instead of firing on time.
+  automationHealth: createAutomationHealthStore(database),
+};
 
 /** How often both sweep phases run. A laptop's clock, standing in for the CronJob's schedule. */
 const TICK_MS = 30_000;

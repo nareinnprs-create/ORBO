@@ -53,6 +53,8 @@ export type ApprovalInboxData = {
     enabled: boolean;
     autoReview: boolean;
     hostCommands: HostCommandPolicy;
+    /** G12: sample one in N outbound sends for auto-review; 0 switches sampling off. */
+    sendSampleRate?: number;
   };
   team?: {
     enforceAutoReview: boolean;
@@ -98,6 +100,8 @@ export const setApprovalPreferences = (input: {
   enabled?: boolean;
   autoReview?: boolean;
   hostCommands?: HostCommandPolicy;
+  /** G12: every Nth outbound send is auto-reviewed; 0 switches sampling off. */
+  sendSampleRate?: number;
 }) =>
   client("/api/approvals/preferences", {
     method: "PATCH",

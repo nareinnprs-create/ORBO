@@ -11,6 +11,7 @@ import {
   providerName,
   signInWith,
   signInWithEmailDomain,
+  signInWithPasskey,
 } from "@/lib/auth/client";
 import { appConfig } from "@/lib/generated/application-config";
 import {
@@ -43,7 +44,9 @@ export const Route = createFileRoute("/sign")({
 function SignScreen() {
   // Which provider is being opened, rather than whether one is: with three buttons, a single
   // boolean would put "Opening…" on all of them.
-  const [opening, setOpening] = useState<AuthProviderId | "sso" | null>(null);
+  const [opening, setOpening] = useState<
+    AuthProviderId | "sso" | "passkey" | null
+  >(null);
   const [error, setError] = useState<string | null>(null);
   const location = useLocation();
   /*
@@ -74,6 +77,23 @@ function SignScreen() {
         caughtError instanceof Error
           ? caughtError.message
           : "No identity provider is registered for that address.",
+      );
+      setOpening(null);
+    }
+  }
+
+  async function handlePasskeySignIn() {
+    setError(null);
+    setOpening("passkey");
+    try {
+      await signInWithPasskey(email.trim() || undefined);
+      // A verified assertion is a session; reload so the route guard sees it.
+      window.location.assign("/");
+    } catch (caughtError) {
+      setError(
+        caughtError instanceof Error
+          ? caughtError.message
+          : "The passkey could not be used.",
       );
       setOpening(null);
     }
@@ -231,6 +251,25 @@ function SignScreen() {
                   : "Continue with your company account"}
               </Button>
             </form>
+          ) : null}
+          {/*
+           * G39: a passkey is an authenticator, not an identity provider, so the button shows
+           * wherever WebAuthn exists; a deployment with no passkey registered answers 404 and the
+           * error line says so.
+           */}
+          {typeof window !== "undefined" && "credentials" in navigator ? (
+            <Button
+              className="mt-3 h-10 w-full tracking-tight"
+              disabled={opening !== null}
+              onClick={handlePasskeySignIn}
+              size="lg"
+              type="button"
+              variant="outline"
+            >
+              {opening === "passkey"
+                ? "Waiting for your passkey…"
+                : "Sign in with a passkey"}
+            </Button>
           ) : null}
           {/* The administrators' audited break-glass while SSO is required; everybody else is refused. */}
           {options?.ssoRequired && providers.length > 0 ? (

@@ -1,6 +1,11 @@
 import { Component, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { appConfig } from "@/lib/generated/application-config";
+import {
+  captureReport,
+  flushSpool,
+  sendReport,
+} from "@/lib/telemetry/log-buffer";
 
 /**
  * What a person sees when a screen fails to draw.
@@ -55,6 +60,10 @@ export class AppErrorBoundary extends Component<
     // Stacks stay out of the person's screen; the console is where every other failure in this app
     // reports (see `ToolRenderBoundary` for the same policy one level down).
     console.error("[app] a screen failed to render", error, info);
+    // G46: a render crash is a crash report too. The spool survives a reload, so a report that
+    // cannot be sent right now is not lost; a failed send never throws into the boundary.
+    captureReport("crash", error);
+    void flushSpool(sendReport);
   }
 
   render() {

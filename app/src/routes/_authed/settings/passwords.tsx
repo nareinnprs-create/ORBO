@@ -1,6 +1,7 @@
 import { IconKey, IconTrash } from "@tabler/icons-react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
+import { useState } from "react";
 import {
   PageEmpty,
   PageRows,
@@ -8,6 +9,7 @@ import {
   PageShell,
 } from "@/components/layout/page-shell";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import {
   Item,
   ItemActions,
@@ -17,6 +19,12 @@ import {
   ItemTitle,
 } from "@/components/ui/item";
 import { Separator } from "@/components/ui/separator";
+import {
+  addSiteLogin,
+  deleteSiteLogin,
+  siteLoginKeys,
+  siteLoginsQueryOptions,
+} from "@/lib/computers/parity";
 import { deleteSavedLoginMutationOptions } from "@/lib/passwords/mutations";
 import { savedLoginsQueryOptions } from "@/lib/passwords/queries";
 import { queryClient } from "@/query-client";
@@ -94,6 +102,123 @@ function PasswordsPage() {
           </p>
         ) : null}
       </PageSection>
+      <SiteLoginsSection />
     </PageShell>
+  );
+}
+
+/**
+ * G13: per-site logins the computer profile uses. The list shows the site and username only; the
+ * password is write-only and is never displayed, cached in the query, or put in the transcript.
+ */
+function SiteLoginsSection() {
+  const logins = useQuery(siteLoginsQueryOptions());
+  const add = useMutation({
+    mutationFn: addSiteLogin,
+    onSuccess: () =>
+      queryClient.invalidateQueries({ queryKey: siteLoginKeys.all }),
+  });
+  const remove = useMutation({
+    mutationFn: deleteSiteLogin,
+    onSuccess: () =>
+      queryClient.invalidateQueries({ queryKey: siteLoginKeys.all }),
+  });
+  const [origin, setOrigin] = useState("");
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  return (
+    <PageSection
+      title="Site logins for a Bot's browser"
+      description="Sites and usernames the Bot's computer can sign in to. A password is write-only and never shown or sent to the model."
+    >
+      {logins.isPending ? null : logins.error ? (
+        <p className="text-destructive text-sm" role="alert">
+          Could not load your site logins.
+        </p>
+      ) : logins.data.logins.length === 0 ? (
+        <PageEmpty>No site logins yet. Add one below.</PageEmpty>
+      ) : (
+        <PageRows>
+          {logins.data.logins.map((login, index) => (
+            <div key={login.id}>
+              {index > 0 ? <Separator /> : null}
+              <Item size="sm">
+                <ItemMedia variant="icon">
+                  <IconKey />
+                </ItemMedia>
+                <ItemContent>
+                  <ItemTitle>{login.origin}</ItemTitle>
+                  <ItemDescription>{login.username}</ItemDescription>
+                </ItemContent>
+                <ItemActions>
+                  <Button
+                    aria-label={`Delete the site login for ${login.origin}`}
+                    disabled={remove.isPending}
+                    onClick={() => remove.mutate(login.id)}
+                    size="sm"
+                    variant="ghost"
+                  >
+                    <IconTrash />
+                  </Button>
+                </ItemActions>
+              </Item>
+            </div>
+          ))}
+        </PageRows>
+      )}
+      <form
+        autoComplete="off"
+        className="mt-3 flex flex-wrap items-center gap-2"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (!origin.trim() || !username.trim() || !password) return;
+          add.mutate(
+            { origin, username, password },
+            {
+              onSettled: () => setPassword(""),
+            },
+          );
+        }}
+      >
+        <Input
+          aria-label="Site address"
+          onChange={(event) => setOrigin(event.target.value)}
+          placeholder="https://example.com"
+          value={origin}
+        />
+        <Input
+          aria-label="Username"
+          onChange={(event) => setUsername(event.target.value)}
+          placeholder="Username"
+          value={username}
+        />
+        <Input
+          aria-label="Password"
+          onChange={(event) => setPassword(event.target.value)}
+          placeholder="Password"
+          type="password"
+          value={password}
+        />
+        <Button
+          disabled={
+            add.isPending || !origin.trim() || !username.trim() || !password
+          }
+          size="sm"
+          type="submit"
+        >
+          {add.isPending ? "Saving." : "Add site login"}
+        </Button>
+      </form>
+      {add.error ? (
+        <p className="mt-2 text-destructive text-sm" role="alert">
+          {add.error.message}
+        </p>
+      ) : null}
+      {remove.error ? (
+        <p className="mt-2 text-destructive text-sm" role="alert">
+          {remove.error.message}
+        </p>
+      ) : null}
+    </PageSection>
   );
 }

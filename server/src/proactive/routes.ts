@@ -89,6 +89,18 @@ export function createProactiveRoutes(
       ),
     }),
   );
+  /** G29 snooze: hold the next push of this suggestion back; body is `{ hours?: number }`. */
+  routes.post("/suggestions/:id/snooze", async (context) =>
+    context.json(
+      await engine.snooze(
+        context.var.actor.id,
+        context.req.param("id"),
+        context.req.header("content-type")?.includes("application/json")
+          ? await context.req.json().catch(() => ({}))
+          : {},
+      ),
+    ),
+  );
   return routes;
 }
 async function body(request: Request): Promise<unknown> {

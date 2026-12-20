@@ -3,7 +3,7 @@ import * as composio from "./composio";
 import * as calendarRest from "./google-calendar-rest";
 import * as driveRest from "./google-drive-rest";
 import * as gmailRest from "./google-gmail-rest";
-import type { ListedTool, McpCallResult } from "./mcp";
+import type { ListedTool, McpCallResult, McpRetryPolicy } from "./mcp";
 import * as mcp from "./mcp";
 
 /**
@@ -65,6 +65,8 @@ export type VendorTransport = {
   listTools(connection: {
     url: string;
     token?: string;
+    /** Per-server retry/timeout policy (G24); consulted by the MCP transport only. */
+    retry?: Partial<McpRetryPolicy>;
     /**
      * Declared by the shared connection shape, and never supplied on THIS path.
      *
@@ -83,10 +85,26 @@ export type VendorTransport = {
     actorId?: string;
     botId?: string;
   }): Promise<ListedTool[]>;
+  /**
+   * A cheap reachability probe (G24), for the admin page and a degraded server. Absent on
+   * transports that have nothing to dial (REST adapters, broker, builtin).
+   */
+  probe?(connection: {
+    url: string;
+    token?: string;
+    retry?: Partial<McpRetryPolicy>;
+  }): Promise<{
+    ok: boolean;
+    tools: number;
+    needsAuth: boolean;
+    error?: string;
+  }>;
   callTool(
     connection: {
       url: string;
       token?: string;
+      /** Per-server retry/timeout policy (G24); consulted by the MCP transport only. */
+      retry?: Partial<McpRetryPolicy>;
       /**
        * Who this call is for, and which Bot is making it.
        *
@@ -145,7 +163,7 @@ export type TransportKind =
 export type CuratedTransportKind = Exclude<TransportKind, "composio">;
 
 const TRANSPORTS: Record<TransportKind, VendorTransport> = {
-  mcp,
+  mcp: { ...mcp, probe: mcp.probeServer },
   "google-drive-rest": driveRest,
   "google-gmail-rest": gmailRest,
   "google-calendar-rest": calendarRest,

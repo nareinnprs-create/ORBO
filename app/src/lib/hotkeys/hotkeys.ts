@@ -36,6 +36,24 @@ export const HOTKEYS = [
     description: "Start a new chat from anywhere in the app.",
     combo: { key: "n", shift: true },
   },
+  {
+    id: "focus-search",
+    label: "Search conversations",
+    description: "Put the cursor in the sidebar's channel search box.",
+    combo: { key: "k", mod: true },
+  },
+  {
+    id: "open-settings",
+    label: "Open settings",
+    description: "Go to the Preferences screen.",
+    combo: { key: ",", mod: true },
+  },
+  {
+    id: "toggle-sidebar",
+    label: "Toggle sidebar",
+    description: "Show or hide the sidebar.",
+    combo: { key: "b", mod: true },
+  },
 ] as const satisfies readonly Hotkey[];
 
 export type HotkeyId = (typeof HOTKEYS)[number]["id"];

@@ -10,25 +10,21 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { ErrorState, LoadingState } from "@/components/ui/states";
-import { Textarea } from "@/components/ui/textarea";
 import { PageAutosave } from "@/lib/pages/autosave";
 import {
-  applySlashBlock,
   emptyUndo,
-  filterSlashBlocks,
-  inspectMarkdown,
   pushUndo,
   redo,
-  type SlashBlock,
   type UndoStack,
   undo,
-  wrapSelection,
 } from "@/lib/pages/markdown";
 import { savePageMutationOptions } from "@/lib/pages/mutations";
 import { type PageRecord, pageQueryOptions } from "@/lib/pages/queries";
+import { documentStats, visualSupported } from "@/lib/pages/richtext";
 import { queryClient } from "@/query-client";
 import { PageConversationDrawer } from "./conversation-drawer";
 import { PageReviewCard } from "./review-card";
+import { MarkdownSourceEditor, RichEditor } from "./rich-editor";
 
 const STATUS_LABEL: Record<string, string> = {
   saved: "Saved",
@@ -38,11 +34,20 @@ const STATUS_LABEL: Record<string, string> = {
   conflict: "Conflict — your draft is kept",
 };
 
+type EditorMode = "visual" | "markdown";
+
 /**
- * Markdown page editor with a visual block toolbar, `/` slash commands, undo/redo,
- * autosave with revision checks, and a review-before-save handoff. Visual mode is
- * the same Markdown source with toolbar helpers; constructs it cannot safely edit
- * keep the editor in source mode (see `inspectMarkdown`).
+ * Page editor (G18): a visual rich-text editor (contenteditable over the page's
+ * Markdown, with a formatting toolbar, `/` slash commands, checklist/quote/code
+ * blocks and native undo) plus a Markdown source mode. The stored document stays
+ * Markdown, so the visual and source views are two views of one document and the
+ * review card reads the same text.
+ *
+ * Constructs the visual model cannot round-trip (images, raw HTML, tables, front
+ * matter) keep the editor in Markdown source mode and say so — nothing is rewritten.
+ * Autosave with revision checks and the review-before-save handoff are unchanged from
+ * the Markdown editor; the conversation drawer is always available for the thread
+ * that minted the page.
  */
 export function PageEditor({
   spaceId,
@@ -56,11 +61,9 @@ export function PageEditor({
   const pageQuery = useQuery(pageQueryOptions(spaceId, pageId));
   const [autosave, setAutosave] = useState<PageAutosave | null>(null);
   const savePage = useMutation(savePageMutationOptions(queryClient));
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
   const [undoStack, setUndoStack] = useState<UndoStack>(emptyUndo);
-  const [slashOpen, setSlashOpen] = useState(false);
-  const [slashQuery, setSlashQuery] = useState("");
   const [showReview, setShowReview] = useState(false);
+  const [mode, setMode] = useState<EditorMode>("visual");
 
   const savePageRef = useRef(savePage.mutateAsync);
   savePageRef.current = savePage.mutateAsync;
@@ -95,26 +98,19 @@ export function PageEditor({
 
   const draft = state.draft;
   const source = draft?.content ?? "";
-  const inspection = useMemo(() => inspectMarkdown(source), [source]);
+  const visual = useMemo(() => visualSupported(source), [source]);
   // The conversation behind this page: the review thread in the URL wins, then the
   // thread that minted the page (`sourceThreadId`, kept when the thread row exists).
   const conversationThreadId = reviewThreadId ?? pageQuery.data?.sourceThreadId;
 
   const applyValue = useCallback(
-    (value: string, caret?: number) => {
+    (value: string) => {
       if (!autosave || !draft) return;
       setUndoStack((stack) => pushUndo(stack, draft.content, value));
       autosave.edit({ content: value });
-      if (caret !== undefined) {
-        requestAnimationFrame(() => {
-          textareaRef.current?.setSelectionRange(caret, caret);
-        });
-      }
     },
     [autosave, draft],
   );
-
-  const caret = () => textareaRef.current?.selectionStart ?? source.length;
 
   if (pageQuery.isPending) return <LoadingState label="Loading page…" />;
   if (pageQuery.isError)
@@ -127,51 +123,10 @@ export function PageEditor({
     );
   if (!autosave || !draft) return <LoadingState label="Opening editor…" />;
 
-  function onSourceChange(value: string) {
-    if (!draft) return;
-    const before = source.slice(0, caret());
-    const slashMatch = /(?:^|\s)\/([^\s/]*)$/.exec(before);
-    setSlashOpen(!!slashMatch);
-    setSlashQuery(slashMatch?.[1] ?? "");
-    applyValue(value, caret());
-  }
-
-  function runSlash(block: SlashBlock) {
-    const result = applySlashBlock(source, caret(), block);
-    setSlashOpen(false);
-    setSlashQuery("");
-    applyValue(result.value, result.caret);
-  }
-
-  function toolbar(
-    action: "bold" | "italic" | "code" | "h1" | "h2" | "ul" | "ol" | "quote",
-  ) {
-    const el = textareaRef.current;
-    const start = el?.selectionStart ?? 0;
-    const end = el?.selectionEnd ?? 0;
-    if (action === "bold" || action === "italic" || action === "code") {
-      const marker = action === "bold" ? "**" : action === "italic" ? "*" : "`";
-      const result = wrapSelection(source, start, end, marker);
-      applyValue(result.value, result.start);
-      requestAnimationFrame(() =>
-        textareaRef.current?.setSelectionRange(result.start, result.end),
-      );
-      return;
-    }
-    const prefix =
-      action === "h1"
-        ? "# "
-        : action === "h2"
-          ? "## "
-          : action === "ul"
-            ? "- "
-            : action === "ol"
-              ? "1. "
-              : "> ";
-    const lineStart = source.lastIndexOf("\n", start - 1) + 1;
-    const value = `${source.slice(0, lineStart)}${prefix}${source.slice(lineStart)}`;
-    applyValue(value, start + prefix.length);
-  }
+  // A document with constructs the visual model cannot edit is always shown in
+  // Markdown source mode, with the reason visible; the toggle is disabled.
+  const effectiveMode: EditorMode = visual.supported ? mode : "markdown";
+  const stats = documentStats(source);
 
   function doUndo() {
     const result = undo(undoStack, source);
@@ -205,6 +160,29 @@ export function PageEditor({
           {state.page ? ` · rev ${state.page.revision}` : ""}
         </span>
         <div className="ml-auto flex items-center gap-1">
+          <div
+            aria-label="Editor mode"
+            className="flex items-center rounded-lg border border-border p-0.5"
+            role="toolbar"
+          >
+            <Button
+              size="xs"
+              variant={effectiveMode === "visual" ? "secondary" : "ghost"}
+              aria-pressed={effectiveMode === "visual"}
+              disabled={!visual.supported}
+              onClick={() => setMode("visual")}
+            >
+              Visual
+            </Button>
+            <Button
+              size="xs"
+              variant={effectiveMode === "markdown" ? "secondary" : "ghost"}
+              aria-pressed={effectiveMode === "markdown"}
+              onClick={() => setMode("markdown")}
+            >
+              Markdown
+            </Button>
+          </div>
           <Button
             size="xs"
             variant="ghost"
@@ -279,94 +257,40 @@ export function PageEditor({
         </div>
       ) : null}
 
-      {!inspection.supported ? (
+      {!visual.supported ? (
         <p
           className="px-3 py-2 text-amber-600 text-xs dark:text-amber-500"
           role="status"
         >
-          {inspection.reason}
+          {visual.reason}
         </p>
       ) : null}
 
-      <div className="flex flex-wrap items-center gap-1 px-1 py-2">
-        {(
-          [
-            ["bold", "Bold"],
-            ["italic", "Italic"],
-            ["code", "Code"],
-            ["h1", "H1"],
-            ["h2", "H2"],
-            ["ul", "Bullet list"],
-            ["ol", "Numbered list"],
-            ["quote", "Quote"],
-          ] as const
-        ).map(([action, label]) => (
-          <Button
-            key={action}
-            size="xs"
-            variant="ghost"
-            disabled={!inspection.supported}
-            onClick={() => toolbar(action)}
-          >
-            {label}
-          </Button>
-        ))}
-        <span className="text-muted-foreground ml-2 text-xs">
-          {source.length.toLocaleString()} / 100,000
-        </span>
-      </div>
-
-      <div className="relative flex min-h-0 flex-1 flex-col px-1 pb-4">
-        <Textarea
-          ref={textareaRef}
-          aria-label="Page content"
-          className="min-h-[50vh] flex-1 font-mono text-sm"
-          value={source}
-          onChange={(event) => onSourceChange(event.target.value)}
-          onKeyDown={(event) => {
-            const mod = event.ctrlKey || event.metaKey;
-            if (mod && event.key.toLowerCase() === "z" && !event.shiftKey) {
-              event.preventDefault();
-              doUndo();
-            } else if (
-              mod &&
-              (event.key.toLowerCase() === "y" ||
-                (event.shiftKey && event.key.toLowerCase() === "z"))
-            ) {
-              event.preventDefault();
-              doRedo();
-            } else if (mod && event.key.toLowerCase() === "s") {
-              event.preventDefault();
-              void autosave.flush(true);
-            } else if (event.key === "Escape") {
-              setSlashOpen(false);
-            }
-          }}
+      {effectiveMode === "visual" ? (
+        <RichEditor
+          markdown={source}
+          ariaLabel="Page content"
+          onChange={(value) => applyValue(value)}
+          onSave={() => void autosave.flush(true)}
+          onExitSource={() => setMode("markdown")}
         />
-        {slashOpen && inspection.supported ? (
-          <ul
-            aria-label="Slash commands"
-            className="absolute bottom-full left-2 z-10 mb-1 max-h-64 w-72 overflow-y-auto rounded-lg border border-border bg-popover p-1 shadow-md"
-          >
-            {filterSlashBlocks(slashQuery).map((block) => (
-              <li key={block.title}>
-                <button
-                  type="button"
-                  className="flex w-full flex-col rounded-md px-2 py-1.5 text-left hover:bg-muted"
-                  onMouseDown={(event) => {
-                    event.preventDefault();
-                    runSlash(block);
-                  }}
-                >
-                  <span className="text-sm">{block.title}</span>
-                  <span className="text-muted-foreground text-xs">
-                    {block.description}
-                  </span>
-                </button>
-              </li>
-            ))}
-          </ul>
-        ) : null}
+      ) : (
+        <MarkdownSourceEditor
+          markdown={source}
+          ariaLabel="Page content (Markdown)"
+          onChange={(value) => applyValue(value)}
+          onSave={() => void autosave.flush(true)}
+        />
+      )}
+
+      <div className="flex items-center gap-3 border-t border-border px-3 py-1.5 text-muted-foreground text-xs">
+        <span>
+          {stats.words.toLocaleString()} words ·{" "}
+          {stats.characters.toLocaleString()} / 100,000 characters
+        </span>
+        <span className="ml-auto">
+          Ctrl/⌘+S saves now · Ctrl/⌘+M toggles Markdown
+        </span>
       </div>
     </div>
   );

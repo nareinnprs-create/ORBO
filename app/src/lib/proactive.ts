@@ -24,6 +24,9 @@ export type ProactiveSuggestion = {
   detail: string;
   sourceApp: string | null;
   sourceLink: string | null;
+  /** G29: how many times this suggestion has been snoozed, and until when. */
+  snoozeCount?: number;
+  snoozedUntil?: string | null;
   createdAt: string;
 };
 
@@ -89,6 +92,13 @@ export const resolveSuggestion = (id: string, action: "start" | "dismiss") =>
         ? "Could not start this suggestion"
         : "Could not dismiss this suggestion",
   });
+/** G29: put a suggestion off for `hours` (default 24); the next push waits and the version bumps. */
+export const snoozeSuggestion = (id: string, hours?: number) =>
+  client(`/api/proactive/suggestions/${encodeURIComponent(id)}/snooze`, {
+    method: "POST",
+    body: hours === undefined ? {} : { hours },
+    fallback: "Could not snooze this suggestion",
+  });
 
 /** A setting's research produces suggestions, so a change to either refreshes both. */
 const settleProactive = (queryClient: QueryClient) => () =>
@@ -97,11 +107,21 @@ const settleProactive = (queryClient: QueryClient) => () =>
     queryClient.invalidateQueries({ queryKey: proactiveKeys.suggestions }),
   ]);
 
-/** Start a suggested next step as a task, or dismiss it. */
+/** Start a suggested next step as a task, dismiss it, or snooze its next push (G29). */
 export const resolveSuggestionMutationOptions = (queryClient: QueryClient) =>
   mutationOptions({
-    mutationFn: ({ id, action }: { id: string; action: "start" | "dismiss" }) =>
-      resolveSuggestion(id, action),
+    mutationFn: ({
+      id,
+      action,
+      hours,
+    }: {
+      id: string;
+      action: "start" | "dismiss" | "snooze";
+      hours?: number;
+    }) =>
+      action === "snooze"
+        ? snoozeSuggestion(id, hours)
+        : resolveSuggestion(id, action),
     onSuccess: settleProactive(queryClient),
   });
 

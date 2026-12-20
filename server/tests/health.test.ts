@@ -204,6 +204,10 @@ describe("runtime capabilities", () => {
       generativeUi: true,
       transcription: false,
       voice: false,
+      // G32: spoken replies (TTS), absent provider.
+      tts: false,
+      // G42: the glass overlay experiment, default off.
+      glassOverlay: false,
       // Names only. The sign-in screen reads this to know which buttons to draw.
       authProviders: ["google"],
       // A boolean, not a list: naming the registered providers would tell anybody who loads the
@@ -229,6 +233,8 @@ describe("runtime capabilities", () => {
       "generativeUi",
       "transcription",
       "voice",
+      "tts",
+      "glassOverlay",
       "authProviders",
       "ssoConfigured",
       "ssoRequired",

@@ -1,5 +1,9 @@
 import type { TriggerConfig, TriggerSuggestion } from "prompt-area/helpers";
 import { commandTrigger, mentionTrigger } from "prompt-area/helpers";
+import {
+  HIDDEN_FILES_TRIGGER_CHAR,
+  hiddenFilesQuery,
+} from "@/lib/channels/attachments";
 import { AGENT_TRIGGER, COMMAND_TRIGGER, type CommandOption } from "./draft";
 
 /**
@@ -94,12 +98,46 @@ export function slashCommandTrigger(
   });
 }
 
+/**
+ * G33 hidden files: `@!` is the "attach hidden files" variant of the `@` file mention. It sits
+ * beside the agent trigger and only opens when a file picker is supplied; with no picker the
+ * trigger is absent so the dropdown never offers something that does nothing. `hiddenFilesQuery`
+ * strips the leading `!` so the picker receives the plain search text plus the hidden flag.
+ */
+export function hiddenFilesTrigger(
+  pick: (query: string, includeHidden: boolean) => readonly TriggerSuggestion[],
+): TriggerConfig {
+  return {
+    char: HIDDEN_FILES_TRIGGER_CHAR,
+    position: "any",
+    mode: "dropdown",
+    chipStyle: "pill",
+    accessibilityLabel: "attach hidden files",
+    emptyMessage: "No hidden files match",
+    onSearch: (query) => {
+      const parsed = hiddenFilesQuery(query);
+      return [...pick(parsed.query, parsed.includeHidden)];
+    },
+    onSelect: (suggestion) => suggestion.label,
+  };
+}
+
 export function buildTriggers({
   agents,
   commands,
+  hiddenFiles,
 }: {
   agents: readonly AgentOption[];
   commands: readonly CommandOption[];
+  /** Optional G33 picker: returns suggestions for `@!` (hidden files included). */
+  hiddenFiles?: (
+    query: string,
+    includeHidden: boolean,
+  ) => readonly TriggerSuggestion[];
 }): TriggerConfig[] {
-  return [agentTrigger(agents), slashCommandTrigger(commands)];
+  return [
+    agentTrigger(agents),
+    slashCommandTrigger(commands),
+    ...(hiddenFiles ? [hiddenFilesTrigger(hiddenFiles)] : []),
+  ];
 }

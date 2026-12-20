@@ -30,13 +30,22 @@ export const authClient = createAuthClient({
     ssoClient(),
   ],
 });
-export async function signIn(provider: "google" | "microsoft" | "okta") {
+export type MobileAuthProvider = "google" | "microsoft" | "okta" | "apple";
+export async function signIn(provider: MobileAuthProvider) {
   const result = await authClient.signIn.social({
     provider: provider as "google",
     callbackURL: "orbo://",
   });
   if (result.error)
     throw new Error(result.error.message ?? "Could not sign in.");
+}
+/**
+ * G39: passkey sign-in on the native app is offered by the OS browser / platform authenticator
+ * rather than a React Native sheet; the web sign-in screen carries the passkey button and the
+ * `/api/passkeys` routes. Kept as a capability flag so the screen can say whether to offer it.
+ */
+export function passkeySignInSupported(): boolean {
+  return typeof globalThis.crypto?.subtle !== "undefined";
 }
 export async function signInEnterprise(email: string) {
   const result = await authClient.signIn.sso({

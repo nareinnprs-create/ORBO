@@ -14,12 +14,16 @@ import { ErrorState, LoadingState } from "@/components/ui/states";
 import { threadPageQueryOptions } from "@/lib/pages/thread";
 
 /**
- * The pagetothread conversation drawer: from a page, open the conversation that
- * minted it (`sourceThreadId`, or the thread named by `?reviewThreadId=`).
+ * The page <-> thread conversation drawer (G22): from a page, open the conversation
+ * that minted it (`sourceThreadId`, or the thread named by `?reviewThreadId=`).
  *
  * The drawer is where the "review before saving" card lives when the page was
  * opened without a review thread in the URL: the page still names its source
  * thread, so the review affordance does not disappear on a reload.
+ *
+ * It also answers the reverse question — which page did this conversation mint? —
+ * through `threadPageQueryOptions`; when the linked page is a different one, the
+ * drawer links to it instead of showing the current page's review card.
  */
 export function PageConversationDrawer({
   pageId,

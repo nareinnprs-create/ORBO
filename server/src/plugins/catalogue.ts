@@ -28,6 +28,7 @@
  */
 // The one place browsing and this check agree on: the addresses that hold the deployment's own
 // cloud credentials. `target.ts` imports nothing itself, so asking it here adds no dependency.
+import type { JobRole } from "../../../shared/user-preferences";
 import { isNeverAllowedHostname } from "../computer/target";
 // Type-only, so naming the transport here creates no import cycle with the registry that resolves it.
 import type { CuratedTransportKind } from "./transport";
@@ -150,7 +151,35 @@ export type CatalogueEntry = {
    */
   transport?: CuratedTransportKind;
   docsUrl: string;
+  /**
+   * Governance note shipped with the entry (G23/G24). Told to every Bot holding a tool on this
+   * server and shown on the admin page; the per-server override in `mcp_servers.custom_instructions`
+   * is appended after it. Absent for entries whose write list and summary say everything.
+   */
+  instructions?: string;
+  /** Marketplace shelf (G23): what kind of connector this is, for the catalogue's grouping. */
+  category?:
+    | "search"
+    | "productivity"
+    | "files"
+    | "code"
+    | "finance"
+    | "people"
+    | "communications"
+    | "enterprise";
+  /** Job roles this connector is recommended for (G23). Absent means generally useful. */
+  roles?: readonly JobRole[];
+  /**
+   * Whether the MCP server signs in the person itself (OAuth 2.1 discovery + dynamic registration
+   * at the MCP host, RFC 9728 / RFC 7591) rather than through client credentials registered in
+   * `auth`. A hosted OAuth connector needs no client id pasted in; its callback is the ordinary
+   * `/api/plugins/oauth/callback`, and the in-flight attempt is tracked in `mcp_oauth_attempts`.
+   */
+  hostedOAuth?: boolean;
 };
+
+/** The job roles the catalogue and onboarding recommend connectors and starter prompts for (G23). */
+export type { JobRole };
 
 /**
  * A short list, deliberately.
@@ -183,6 +212,8 @@ export const CATALOGUE: readonly CatalogueEntry[] = Object.freeze([
     auth: { kind: "none" },
     writeTools: Object.freeze([]),
     docsUrl: "https://docs.parallel.ai/integrations/mcp/search-mcp",
+    category: "search",
+    roles: ["researcher", "data", "marketer", "educator", "engineer"] as const,
   },
   {
     key: "parallel-authenticated",
@@ -195,6 +226,8 @@ export const CATALOGUE: readonly CatalogueEntry[] = Object.freeze([
     auth: { kind: "deployment-bearer" },
     writeTools: Object.freeze([]),
     docsUrl: "https://docs.parallel.ai/integrations/mcp/search-mcp",
+    category: "search",
+    roles: ["researcher", "data", "marketer", "educator", "engineer"] as const,
   },
 
   {
@@ -257,6 +290,8 @@ export const CATALOGUE: readonly CatalogueEntry[] = Object.freeze([
     writeTools: Object.freeze(["create_file", "copy_file"]),
     docsUrl:
       "https://developers.google.com/workspace/guides/configure-mcp-servers",
+    category: "files",
+    roles: ["pm", "designer", "operations", "educator", "marketer"] as const,
   },
   {
     key: "gmail",
@@ -289,8 +324,19 @@ export const CATALOGUE: readonly CatalogueEntry[] = Object.freeze([
         prompt: "consent",
       }),
     },
-    writeTools: Object.freeze(["create_draft", "update_draft", "send_draft"]),
+    writeTools: Object.freeze([
+      "create_draft",
+      "update_draft",
+      "send_draft",
+      "send_message",
+      "reply_message",
+      "forward_message",
+    ]),
     docsUrl: "https://developers.google.com/workspace/gmail/api/reference/rest",
+    category: "communications",
+    roles: ["operations", "marketer", "pm"] as const,
+    instructions:
+      "Sending, replying and forwarding leave as the signed-in person from their own mailbox. Quote the message being replied to or forwarded so the recipient can follow the thread, and never send to an address the person did not name.",
   },
   {
     key: "calendar",
@@ -325,6 +371,8 @@ export const CATALOGUE: readonly CatalogueEntry[] = Object.freeze([
     writeTools: Object.freeze(["create_event", "update_event", "delete_event"]),
     docsUrl:
       "https://developers.google.com/workspace/calendar/api/v3/reference",
+    category: "productivity",
+    roles: ["pm", "operations", "marketer", "educator"] as const,
   },
   {
     key: "notion",
@@ -354,6 +402,9 @@ export const CATALOGUE: readonly CatalogueEntry[] = Object.freeze([
       clientRegistration: "dynamic",
       registrationUrl: "https://mcp.notion.com/register",
     },
+    hostedOAuth: true,
+    category: "productivity",
+    roles: ["pm", "designer", "operations", "researcher", "educator"] as const,
     /*
      * The writing tools as the hosted server advertises them today. The hosted server advertises
      * its tools, so a name here that does not match an advertised tool is not the risk — an
@@ -451,6 +502,10 @@ export const CATALOGUE: readonly CatalogueEntry[] = Object.freeze([
     ]),
     docsUrl:
       "https://docs.github.com/en/copilot/how-tos/copilot-in-your-ide/customize-copilot/extend-copilot-with-tools-and-context/set-up-the-github-mcp-server",
+    category: "code",
+    roles: ["engineer"] as const,
+    instructions:
+      "Repository writes are limited to the deployment's repo allowlist (G26). Reviews and merges wait for the person's approval; never force-push or merge without an explicit request.",
   },
   {
     key: "gitlab",
@@ -496,6 +551,10 @@ export const CATALOGUE: readonly CatalogueEntry[] = Object.freeze([
       "start_duo_session",
     ]),
     docsUrl: "https://docs.gitlab.com/user/model_context_protocol/mcp_server/",
+    category: "code",
+    roles: ["engineer"] as const,
+    instructions:
+      "Projects outside the deployment's repo allowlist are refused on write (G26). Merge requests and pipelines are writes and wait for approval.",
   },
   {
     key: "routines",
@@ -523,6 +582,8 @@ export const CATALOGUE: readonly CatalogueEntry[] = Object.freeze([
     ]),
     docsUrl:
       "https://github.com/nareinnprs-create/ORBO/blob/main/docs/routines.md",
+    category: "productivity",
+    roles: ["operations", "pm", "marketer"] as const,
   },
   {
     key: "rea",
@@ -564,6 +625,297 @@ export const CATALOGUE: readonly CatalogueEntry[] = Object.freeze([
     docsUrl:
       "https://github.com/nareinnprs-create/ORBO/blob/main/docs/rea-integration.md",
     unknownToolsAreWrites: true,
+    category: "code",
+    roles: ["engineer"] as const,
+  },
+
+  /*
+   * ENTERPRISE CONNECTORS (G23). Each is the vendor's own hosted MCP server or REST API, pinned
+   * here so the catalogue — not a pasted URL — decides what an administrator can add. Governance
+   * is the ordinary one: grants per Bot, the policy engine, the approval gate for writes, the audit
+   * trail, and the write lists below (lean over-inclusive, reconciled on the first Refresh tools).
+   */
+
+  {
+    key: "workday",
+    title: "Workday",
+    vendor: "Workday",
+    summary:
+      "Workers, org structure, time off and HR records through a Workday-hosted MCP endpoint.",
+    /*
+     * Every Workday tenant has its own host (`<tenant>.workday.com` or a regional equivalent), so
+     * the pattern is per-instance and anchored; plain https only, never a private address (the
+     * custom-URL rules in `customUrlRefusal` are not applied here, so the pattern excludes the
+     * usual internal names).
+     */
+    host: null,
+    hostPattern:
+      "^https://[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.(?:wd\\d\\.)?(?:myworkday|workday)\\.com$",
+    path: "/mcp/v1",
+    auth: { kind: "deployment-bearer" },
+    writeTools: Object.freeze([
+      "create_worker",
+      "update_worker",
+      "terminate_worker",
+      "request_time_off",
+      "approve_time_off",
+      "submit_business_process",
+      "update_compensation",
+      "assign_position",
+      "create_job_requisition",
+    ]),
+    docsUrl: "https://community.workday.com/",
+    category: "enterprise",
+    roles: ["operations", "pm"] as const,
+    instructions:
+      "HR records are sensitive: read what the question needs, and never repeat compensation, national identifiers or health data in a reply unless the person asked for exactly that. Changes to a worker record wait for approval.",
+  },
+  {
+    key: "quickbooks",
+    title: "QuickBooks Online",
+    vendor: "Intuit",
+    summary:
+      "Customers, invoices, bills, payments and reports in the QuickBooks Online company.",
+    /*
+     * Intuit's QuickBooks Online MCP server (github.com/intuit/quickbooks-online-mcp-server) is a
+     * local process; an operator fronts it on loopback like REA, and the loopback pattern is the
+     * same one REA pins. The API key is the server's own bearer.
+     */
+    host: null,
+    hostPattern: "^http://127\\.0\\.0\\.1:\\d{4,5}$",
+    path: "/mcp",
+    auth: { kind: "deployment-bearer" },
+    writeTools: Object.freeze([
+      "create_invoice",
+      "update_invoice",
+      "delete_invoice",
+      "send_invoice",
+      "create_payment",
+      "create_bill",
+      "update_bill",
+      "create_customer",
+      "update_customer",
+      "create_expense",
+      "create_journal_entry",
+      "void_invoice",
+      "refund_payment",
+    ]),
+    docsUrl: "https://github.com/intuit/quickbooks-online-mcp-server",
+    category: "finance",
+    roles: ["operations", "data"] as const,
+    instructions:
+      "Accounting writes are real money: invoices, payments, refunds and journal entries always wait for the person's approval. Report amounts in the company's currency and never round without saying so.",
+  },
+  {
+    key: "zoho-books",
+    title: "Zoho Books",
+    vendor: "Zoho",
+    summary:
+      "Invoices, bills, expenses and contacts in a Zoho Books organisation (Zoho's hosted MCP).",
+    /*
+     * Zoho serves one host per region: `claude-zohobooks.zohomcp.com` (US) and
+     * `claude-zohobooks.zohomcp.eu` (EU), with `in`, `com.au`, `jp` siblings. The pattern admits
+     * only those regional hosts on https.
+     */
+    host: null,
+    hostPattern:
+      "^https://claude-zohobooks\\.zohomcp\\.(?:com|eu|in|com\\.au|jp)$",
+    path: "/mcp/message",
+    /*
+     * No client registration: Zoho issues client ids only through its API console, so an
+     * administrator pastes a client id/secret for this deployment (the ordinary user-oauth setup).
+     * The authorization and token endpoints are Zoho's accounts server for the `.com` region; an EU
+     * organisation needs its regional host, which is a review edit here rather than a caller field.
+     */
+    auth: {
+      kind: "user-oauth",
+      authorizationUrl: "https://accounts.zoho.com/oauth/v2/auth",
+      tokenUrl: "https://accounts.zoho.com/oauth/v2/token",
+      revokeUrl: "https://accounts.zoho.com/oauth/v2/token/revoke",
+      scopes: Object.freeze(["ZohoBooks.fullaccess.all"]),
+    },
+    writeTools: Object.freeze([
+      "create_invoice",
+      "update_invoice",
+      "delete_invoice",
+      "send_invoice",
+      "create_bill",
+      "update_bill",
+      "create_expense",
+      "create_contact",
+      "update_contact",
+      "create_payment",
+      "record_payment",
+      "void_invoice",
+    ]),
+    docsUrl: "https://www.zoho.com/books/help/mcp/zoho-books-mcp.html",
+    category: "finance",
+    roles: ["operations", "data"] as const,
+    instructions:
+      "Invoices, payments and contacts are the organisation's books. Writes wait for approval; never delete an invoice or record a payment the person did not ask for.",
+  },
+  {
+    key: "zoho-crm",
+    title: "Zoho CRM",
+    vendor: "Zoho",
+    summary:
+      "Leads, contacts, deals and modules in a Zoho CRM organisation (Zoho's hosted MCP).",
+    host: null,
+    hostPattern:
+      "^https://claude-zohocrm\\.zohomcp\\.(?:com|eu|in|com\\.au|jp)$",
+    path: "/mcp/message",
+    auth: {
+      kind: "user-oauth",
+      authorizationUrl: "https://accounts.zoho.com/oauth/v2/auth",
+      tokenUrl: "https://accounts.zoho.com/oauth/v2/token",
+      revokeUrl: "https://accounts.zoho.com/oauth/v2/token/revoke",
+      scopes: Object.freeze(["ZohoCRM.modules.ALL"]),
+    },
+    writeTools: Object.freeze([
+      "create_record",
+      "update_record",
+      "delete_record",
+      "upsert_record",
+      "create_lead",
+      "convert_lead",
+      "update_deal_stage",
+      "create_contact",
+      "update_contact",
+      "create_note",
+      "send_email",
+    ]),
+    docsUrl: "https://www.zoho.com/crm/help/mcp/zoho-crm-mcp.html",
+    category: "enterprise",
+    roles: ["marketer", "operations", "pm"] as const,
+    instructions:
+      "CRM records belong to the organisation's pipeline. Bulk edits, deletes and stage changes wait for approval.",
+  },
+  {
+    key: "sharepoint",
+    title: "SharePoint",
+    vendor: "Microsoft",
+    summary:
+      "Sites, document libraries and lists in the Microsoft 365 tenant (SharePoint REST).",
+    /*
+     * Microsoft's SharePoint remote MCP is served from the tenant's own SharePoint host and reached
+     * with a deployment-held Entra token. The per-instance pattern is the tenant hostname on
+     * `sharepoint.com`; plain https only.
+     */
+    host: null,
+    hostPattern:
+      "^https://[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.sharepoint\\.com$",
+    path: "/_api/mcp",
+    auth: { kind: "deployment-bearer" },
+    writeTools: Object.freeze([
+      "create_file",
+      "upload_file",
+      "update_file",
+      "delete_file",
+      "create_item",
+      "update_item",
+      "delete_item",
+      "create_list_item",
+      "update_list_item",
+      "delete_list_item",
+      "share_file",
+    ]),
+    docsUrl:
+      "https://learn.microsoft.com/microsoft-365-copilot/extensibility/overview-mcp",
+    category: "files",
+    roles: ["operations", "pm", "engineer"] as const,
+    instructions:
+      "SharePoint sites can be visible to a whole organisation. Uploading or changing a file publishes it to everyone with site access; say which site and library before writing.",
+  },
+  {
+    key: "zoom",
+    title: "Zoom",
+    vendor: "Zoom",
+    summary:
+      "Meetings, transcripts, recordings and team chat through Zoom's hosted MCP server.",
+    /*
+     * Zoom's official remote MCP server, one regional gateway per account: `mcp.zoom.us`,
+     * `mcp-us.zoom.us`, `mcp-eu.zoom.us`, `mcp-au.zoom.us`, `mcp-ca.zoom.us`, `mcp-in.zoom.us`,
+     * `mcp-sg.zoom.us`, `mcp-sa.zoom.us` (developers.zoom.us/docs/mcp).
+     */
+    host: null,
+    hostPattern: "^https://mcp(?:-[a-z]{2})?\\.zoom\\.us$",
+    path: "/mcp/zoom/streamable",
+    /*
+     * Zoom has no RFC 7591 endpoint; the Zoom App Marketplace issues client credentials for a
+     * General App, so an administrator registers them through the ordinary user-oauth setup. The
+     * granular scopes are the MCP-specific ones from developers.zoom.us/docs/mcp.
+     */
+    auth: {
+      kind: "user-oauth",
+      authorizationUrl: "https://zoom.us/oauth/authorize",
+      tokenUrl: "https://zoom.us/oauth/token",
+      revokeUrl: "https://zoom.us/oauth/revoke",
+      scopes: Object.freeze([
+        "meeting:read",
+        "meeting:write",
+        "recording:read",
+        "team_chat:read",
+        "team_chat:write",
+      ]),
+    },
+    writeTools: Object.freeze([
+      "create_meeting",
+      "update_meeting",
+      "delete_meeting",
+      "schedule_meeting",
+      "cancel_meeting",
+      "send_chat_message",
+      "post_message",
+    ]),
+    docsUrl: "https://developers.zoom.us/docs/mcp/",
+    category: "communications",
+    roles: ["pm", "marketer", "operations", "educator"] as const,
+    instructions:
+      "Recordings and transcripts are other people's speech. Quote them with the meeting title and date; scheduling or cancelling a meeting waits for approval.",
+  },
+  {
+    key: "whatsapp-business",
+    title: "WhatsApp Business",
+    vendor: "Meta",
+    summary:
+      "WhatsApp Business Platform: numbers, message templates, webhooks and sending (Meta's hosted MCP, beta).",
+    /*
+     * Meta's WhatsApp Business Tools MCP, announced September 2026 and in beta:
+     * https://mcp.facebook.com/whatsapp_business_tools. OAuth is through a Meta developer account.
+     */
+    host: "https://mcp.facebook.com",
+    path: "/whatsapp_business_tools",
+    /*
+     * Meta has no RFC 7591 endpoint; a Meta developer app supplies the client credentials (the
+     * ordinary user-oauth setup). The three permissions are the ones Meta's consent screen asks
+     * for: business_management, whatsapp_business_management, whatsapp_business_messaging.
+     */
+    auth: {
+      kind: "user-oauth",
+      authorizationUrl: "https://www.facebook.com/v19.0/dialog/oauth",
+      tokenUrl: "https://graph.facebook.com/v19.0/oauth/access_token",
+      revokeUrl: "https://graph.facebook.com/v19.0/me/permissions",
+      scopes: Object.freeze([
+        "business_management",
+        "whatsapp_business_management",
+        "whatsapp_business_messaging",
+      ]),
+    },
+    writeTools: Object.freeze([
+      "whatsapp_biz_send_message",
+      "whatsapp_biz_create_template",
+      "whatsapp_biz_update_template",
+      "whatsapp_biz_delete_template",
+      "whatsapp_biz_register_phone_number",
+      "whatsapp_biz_create_webhook",
+      "whatsapp_biz_update_webhook",
+      "whatsapp_biz_delete_webhook",
+    ]),
+    docsUrl: "https://developers.facebook.com/docs/whatsapp/cloud-api",
+    category: "communications",
+    roles: ["operations", "marketer"] as const,
+    instructions:
+      "WhatsApp Business messages reach customers on their phones and are subject to template rules. Send only to numbers the person named; the approval gate applies to every message.",
   },
 ]);
 
@@ -608,7 +960,30 @@ export function hostAdmissible(entry: CatalogueEntry, host: string): boolean {
   if (entry.host !== null) return entry.host === host;
   const pattern = PATTERNS.get(entry.key);
   if (!pattern) return false;
-  return pattern.test(host);
+  if (!pattern.test(host)) return false;
+  // A pattern-admitted host must also be one a browser or server should ever dial: no private
+  // names, no credentials in the authority, no port other than the loopback entries'. The
+  // per-instance enterprise patterns are anchored to the vendor's domain, and this is the second
+  // lock: a tenant hostname shaped like an internal name is refused even if a pattern were loose.
+  try {
+    const url = new URL(host);
+    if (url.protocol !== "https:" && url.hostname !== "127.0.0.1") return false;
+    if (url.username || url.password) return false;
+    if (url.port && url.hostname !== "127.0.0.1") return false;
+    const name = url.hostname;
+    if (
+      name === "localhost" ||
+      name.endsWith(".internal") ||
+      name.endsWith(".local") ||
+      name.endsWith(".localdomain") ||
+      name.endsWith(".svc")
+    ) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**

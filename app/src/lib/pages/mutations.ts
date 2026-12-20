@@ -114,6 +114,36 @@ export function savePageMutationOptions(queryClient: QueryClient) {
   });
 }
 
+/** G20: rename or move a page from the space home, revision-checked like the editor's save. */
+export function movePageMutationOptions(queryClient: QueryClient) {
+  return mutationOptions({
+    mutationFn: async (variables: {
+      spaceId: string;
+      pageId: string;
+      title?: string;
+      parentId?: string | null;
+      expectedRevision: number;
+    }): Promise<PageRecord> => {
+      const { spaceId, pageId, ...patch } = variables;
+      const response = await client(
+        `/api/spaces/${encodeURIComponent(spaceId)}/pages/${encodeURIComponent(pageId)}`,
+        { method: "PATCH", body: patch, fallback: FALLBACK },
+      );
+      return ((await response.json()) as { page: PageRecord }).page;
+    },
+    onSuccess: (page) => {
+      queryClient.setQueryData(pagesKeys.page(page.spaceId, page.id), page);
+      return queryClient.invalidateQueries({
+        queryKey: pagesKeys.pages(page.spaceId),
+      });
+    },
+    onError: (error) => {
+      if (error instanceof RequestError && error.status === 409)
+        void invalidatePages(queryClient);
+    },
+  });
+}
+
 export function deletePageMutationOptions(queryClient: QueryClient) {
   return mutationOptions({
     mutationFn: (variables: { spaceId: string; pageId: string }) =>

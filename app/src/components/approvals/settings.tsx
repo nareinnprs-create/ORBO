@@ -7,6 +7,7 @@ import {
   PageRows,
   PageSection,
 } from "@/components/layout/page-shell";
+import { Input } from "@/components/ui/input";
 import {
   Item,
   ItemActions,
@@ -139,6 +140,45 @@ export function ApprovalSettings() {
                     onCheckedChange={(autoReview) =>
                       preferences.mutate({ autoReview })
                     }
+                  />
+                </ItemActions>
+              </Item>
+              <Separator />
+              <Item size="sm">
+                <ItemMedia variant="icon">
+                  <IconEyeCheck />
+                </ItemMedia>
+                <ItemContent>
+                  <ItemTitle id="send-sample-title">
+                    Safety sampling on sends
+                  </ItemTitle>
+                  <ItemDescription
+                    className="line-clamp-none"
+                    id="send-sample-description"
+                  >
+                    Every Nth outbound email or Slack message is auto-reviewed
+                    even when auto-review is off. 0 switches sampling off.
+                  </ItemDescription>
+                </ItemContent>
+                <ItemActions>
+                  <Input
+                    aria-describedby="send-sample-description"
+                    aria-labelledby="send-sample-title"
+                    className="w-20"
+                    disabled={preferences.isPending}
+                    min={0}
+                    max={1000}
+                    onChange={(event) => {
+                      const value = Number.parseInt(event.target.value, 10);
+                      if (
+                        Number.isInteger(value) &&
+                        value >= 0 &&
+                        value <= 1000
+                      )
+                        preferences.mutate({ sendSampleRate: value });
+                    }}
+                    type="number"
+                    value={inbox.data.preferences.sendSampleRate ?? 0}
                   />
                 </ItemActions>
               </Item>

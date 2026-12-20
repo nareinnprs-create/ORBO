@@ -451,6 +451,18 @@ export function createAuth(
             },
           }
         : {}),
+      // G39: Sign in with Apple. `clientSecret` is Apple's signed client-secret JWT (ES256).
+      ...(authConfig.apple
+        ? {
+            apple: {
+              clientId: authConfig.apple.clientId,
+              clientSecret: authConfig.apple.clientSecret,
+              ...(authConfig.apple.appBundleIdentifier
+                ? { appBundleIdentifier: authConfig.apple.appBundleIdentifier }
+                : {}),
+            },
+          }
+        : {}),
     },
     databaseHooks: {
       user: {

@@ -13,15 +13,31 @@ import { AbstractAvatar } from "@/components/agents/abstract-avatar";
 import { IconWaveform } from "@/components/icons/waveform";
 import { Button } from "@/components/ui/button";
 import {
+  Dialog,
+  DialogBody,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
   DropdownMenuContent,
+  DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { Field, FieldLabel } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
 import { LiveWaveform } from "@/components/ui/live-waveform";
 import { currentUserQueryOptions } from "@/lib/auth/queries";
 import { EASE_OUT, ENTRANCE_SECONDS } from "@/lib/motion";
 import { cn } from "@/lib/utils";
+import {
+  phoneVoiceConfigQueryOptions,
+  placePhoneCall,
+} from "@/lib/voice/phone";
 import type { useVoiceCall } from "@/lib/voice/use-voice-call";
 import { queryClient } from "@/query-client";
 
@@ -30,11 +46,14 @@ export function VoiceCallWidget({
   name,
   avatarSeed,
   taskRunning,
+  agentId,
 }: {
   call: ReturnType<typeof useVoiceCall>;
   name: string;
   avatarSeed: string;
   taskRunning: boolean;
+  /** G32: the Bot the phone call is placed as (the channel's single agent). */
+  agentId?: string;
 }) {
   const { state, session, minimized, setMinimized } = call;
   const { data: user } = useQuery(currentUserQueryOptions(), queryClient);
@@ -49,6 +68,17 @@ export function VoiceCallWidget({
     user?.email.slice(0, 2).toUpperCase() ||
     "?";
   const [captions, setCaptions] = useState(false);
+  // G32 phone voice: the config query says whether the deployment can place a call; the dialog
+  // below asks for an E.164 number and a Bot, then posts `/api/voice/phone/calls`.
+  const { data: phoneVoice } = useQuery(
+    phoneVoiceConfigQueryOptions(),
+    queryClient,
+  );
+  const [phoneOpen, setPhoneOpen] = useState(false);
+  const [phoneNumber, setPhoneNumber] = useState("");
+  const [phoneState, setPhoneState] = useState<
+    { phase: "idle" } | { phase: "calling" } | { phase: "error"; error: string }
+  >({ phase: "idle" });
   const reduceMotion = useReducedMotion();
   const hangup = useRef<HTMLButtonElement>(null);
   const visible = state.phase !== "idle";
@@ -202,6 +232,12 @@ export function VoiceCallWidget({
                 >
                   Show live captions
                 </DropdownMenuCheckboxItem>
+                {/* G32: phone voice — shown only when the deployment has Twilio voice + realtime. */}
+                {phoneVoice?.configured && agentId ? (
+                  <DropdownMenuItem onSelect={() => setPhoneOpen(true)}>
+                    Call a phone number…
+                  </DropdownMenuItem>
+                ) : null}
               </DropdownMenuContent>
             </DropdownMenu>
             <Button
@@ -286,6 +322,75 @@ export function VoiceCallWidget({
           )}
         </>
       )}
+      {/* G32: the phone-call dialog lives inside the call widget so it closes with it. */}
+      {phoneOpen ? (
+        <Dialog onOpenChange={(next) => !next && setPhoneOpen(false)} open>
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>Call a phone number</DialogTitle>
+              <DialogDescription>
+                {name} calls the number through this deployment&apos;s Twilio
+                line and speaks with the person there.
+              </DialogDescription>
+            </DialogHeader>
+            <DialogBody className="mt-4">
+              <Field>
+                <FieldLabel htmlFor="voice-phone-number">
+                  Phone number (E.164)
+                </FieldLabel>
+                <Input
+                  id="voice-phone-number"
+                  inputMode="tel"
+                  onChange={(event) => setPhoneNumber(event.target.value)}
+                  placeholder="+15551234567"
+                  value={phoneNumber}
+                />
+              </Field>
+              {phoneState.phase === "error" ? (
+                <p className="mt-2 text-destructive text-sm" role="alert">
+                  {phoneState.error}
+                </p>
+              ) : null}
+            </DialogBody>
+            <DialogFooter className="mt-4">
+              <Button
+                onClick={() => setPhoneOpen(false)}
+                size="sm"
+                variant="outline"
+              >
+                Cancel
+              </Button>
+              <Button
+                disabled={phoneState.phase === "calling" || !phoneNumber.trim()}
+                onClick={() => {
+                  if (!agentId) return;
+                  setPhoneState({ phase: "calling" });
+                  void placePhoneCall({
+                    to: phoneNumber.trim(),
+                    agentId,
+                  })
+                    .then(() => {
+                      setPhoneState({ phase: "idle" });
+                      setPhoneOpen(false);
+                    })
+                    .catch((error: unknown) =>
+                      setPhoneState({
+                        phase: "error",
+                        error:
+                          error instanceof Error
+                            ? error.message
+                            : "Could not place the call.",
+                      }),
+                    );
+                }}
+                size="sm"
+              >
+                {phoneState.phase === "calling" ? "Calling…" : "Call"}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      ) : null}
     </motion.section>
   );
 }

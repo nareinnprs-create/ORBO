@@ -5,6 +5,7 @@ import {
   type RunAgentInput,
 } from "@ag-ui/client";
 import { defer, from, type Observable, switchMap } from "rxjs";
+
 import { z } from "zod";
 import type { GrantedTool } from "../plugins/tools";
 import type { MemoryIngestion } from "./ingestion";
@@ -60,6 +61,74 @@ export class PersonalMemoryMiddleware extends Middleware {
               ...(content
                 ? [{ description: "ORBO personal memory", value: content }]
                 : []),
+            ],
+          },
+          next,
+        ),
+      ),
+    );
+  }
+}
+const PERSONAL_CONTEXT_ID = "orbo:personal-context";
+const WORKSPACE_CONTEXT_ID = "orbo:workspace-context";
+
+/**
+ * G15/G16: the personal profile and the latest workspace report, added to every run the same way
+ * personal memory is: as a system message and a context entry with fixed ids, so a stale copy
+ * replayed from an earlier run is replaced or removed rather than repeated.
+ *
+ * Both loaders are best-effort and return "" when there is nothing to add; a failing read must
+ * not stop a run (the loaders catch their own errors, and this catches anything left).
+ */
+export class ContextBlockMiddleware extends Middleware {
+  constructor(
+    private readonly load: {
+      personal?: () => Promise<string>;
+      workspace?: () => Promise<string>;
+    },
+  ) {
+    super();
+  }
+  run(input: RunAgentInput, next: AbstractAgent): Observable<BaseEvent> {
+    return defer(async () => {
+      const [personal, workspace] = await Promise.all([
+        this.load.personal?.().catch(() => "") ?? Promise.resolve(""),
+        this.load.workspace?.().catch(() => "") ?? Promise.resolve(""),
+      ]);
+      return [
+        { id: PERSONAL_CONTEXT_ID, content: personal },
+        { id: WORKSPACE_CONTEXT_ID, content: workspace },
+      ].filter((block) => block.content);
+    }).pipe(
+      switchMap((blocks) =>
+        this.runNext(
+          {
+            ...input,
+            messages: [
+              ...blocks.map((block) => ({
+                id: block.id,
+                role: "system" as const,
+                content: block.content,
+              })),
+              ...input.messages.filter(
+                (message) =>
+                  message.id !== PERSONAL_CONTEXT_ID &&
+                  message.id !== WORKSPACE_CONTEXT_ID,
+              ),
+            ],
+            context: [
+              ...input.context.filter(
+                (entry) =>
+                  entry.description !== "ORBO personal context" &&
+                  entry.description !== "ORBO workspace context",
+              ),
+              ...blocks.map((block) => ({
+                description:
+                  block.id === PERSONAL_CONTEXT_ID
+                    ? "ORBO personal context"
+                    : "ORBO workspace context",
+                value: block.content,
+              })),
             ],
           },
           next,

@@ -1,8 +1,9 @@
 import {
   ACCEPTED_IMAGE_MIME,
   ACCEPTED_TEXT_MIME,
+  ACCEPTED_VIDEO_MIME,
   attachmentUrl,
-  MAX_IMAGE_BYTES,
+  MAX_VIDEO_INLINE_BYTES,
 } from "@/lib/channels/attachments";
 import type { AttachmentsConfig } from "@/lib/client-runtime";
 
@@ -157,6 +158,7 @@ function isUploadedAttachment(body: unknown): body is UploadedAttachment {
 export const FILE_PICKER_ACCEPT = [
   ...ACCEPTED_IMAGE_MIME,
   ...ACCEPTED_TEXT_MIME,
+  ...ACCEPTED_VIDEO_MIME,
   ".png",
   ".jpg",
   ".jpeg",
@@ -166,6 +168,11 @@ export const FILE_PICKER_ACCEPT = [
   ".md",
   ".csv",
   ".json",
+  ".mp4",
+  ".webm",
+  ".mov",
+  ".mkv",
+  ".avi",
 ].join(",");
 
 /**
@@ -234,7 +241,10 @@ export function attachmentsConfigFor(
   return {
     enabled: true,
     accept: "*/*",
-    maxSize: MAX_IMAGE_BYTES,
+    // The largest single file any door accepts: a video at the 36 MB inline ceiling. The per-kind
+    // caps (8 MB image, 1 MB text, 15 MB inline video) are enforced by screenPickedFiles and again
+    // by the server, which is the authority either way.
+    maxSize: MAX_VIDEO_INLINE_BYTES,
     onUpload: async (file) => {
       const uploaded = await upload(file);
       const rowId = stagedRowId(uploaded);

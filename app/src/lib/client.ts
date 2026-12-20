@@ -28,6 +28,8 @@ export type ClientOptions = {
   fallback?: string;
   /** For the calls a Bot makes on a person's behalf, which are abandoned when the turn is. */
   signal?: AbortSignal;
+  /** Extra request headers (e.g. `x-orbo-tts` on the speech route). */
+  headers?: Record<string, string>;
 };
 
 /** Every request in this app is authenticated, and every one of them is JSON or nothing. */
@@ -35,10 +37,12 @@ async function send(path: string, options: ClientOptions): Promise<Response> {
   return fetch(path, {
     method: options.method,
     credentials: "include",
-    headers:
-      options.body === undefined
-        ? undefined
-        : { "content-type": "application/json" },
+    headers: {
+      ...(options.body === undefined
+        ? {}
+        : { "content-type": "application/json" }),
+      ...options.headers,
+    },
     body: options.body === undefined ? undefined : JSON.stringify(options.body),
     ...(options.signal ? { signal: options.signal } : {}),
   });

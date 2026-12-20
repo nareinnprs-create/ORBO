@@ -1,13 +1,14 @@
-import { useCallback, useState } from "react";
+import { useEffect, useRef } from "react";
 import { z } from "zod";
 import { PageReviewCard } from "@/components/pages/review-card";
 import {
   useCopilotChatConfiguration,
+  useCopilotKit,
   useRenderTool,
 } from "@/lib/client-runtime";
 
 /**
- * How the `review_space_page` call reads in the transcript.
+ * How the `review_space_page` call reads in the transcript (G22).
  *
  * RENDER ONLY, for the same reason as the handoff and escalation lines beside it: the tool runs on
  * the server (`server/src/pages/review-routes.ts`), and the card it draws saves through
@@ -15,9 +16,14 @@ import {
  * time. Without this renderer the call appears as a raw `review_space_page` call with its draft as
  * JSON and no way to approve it; the card is the one place a draft is offered for review.
  *
- * A call whose run already answered (the server stored the draft and the run moved on) cannot be
- * decided any more, so the card is only offered while the call is still executing. The server's
- * own JSON result is not a person's decision and is never drawn as one.
+ * WHY THE RENDERER IS ALSO REGISTERED ON THE CORE: a server-side tool is answered by the runtime,
+ * so the call is in flight for a moment and complete the instant the runtime answers — often
+ * before React's passive effects have registered the `useRenderTool` renderer. The direct
+ * registration runs in a layout effect (before paint) so the card is in the registry for the
+ * in-flight render; `useRenderTool` stays as the ordinary registration and is the same renderer.
+ *
+ * The card is offered while the call is still executing or its result has not arrived; a call
+ * whose run already answered cannot be decided any more and draws no approve/decline buttons.
  */
 const parameters = z.object({
   spaceId: z.string(),
@@ -40,39 +46,112 @@ export function reviewDraftFrom(
   return { title: given.title, content: given.content, spaceId: given.spaceId };
 }
 
+/** A call is still decidable while it has not completed and no result has arrived. */
+export function reviewIsPending(
+  status: string | undefined,
+  result: unknown,
+): boolean {
+  return status !== "complete" && result === undefined;
+}
+
+/** The transcript renderer component, shared by the registry entry and tests. */
+export function ReviewSpacePageCall({
+  threadId,
+  toolCallId,
+  given,
+  status,
+  result,
+  decided,
+  onDecision,
+}: {
+  threadId: string;
+  toolCallId: string;
+  given: Record<string, unknown> | undefined;
+  status: string | undefined;
+  result: unknown;
+  decided: boolean;
+  onDecision: (decision: { approved: boolean }) => void;
+}) {
+  const draft = reviewDraftFrom(given);
+  if (!draft) return null;
+  const pending = reviewIsPending(status, result);
+  return (
+    <PageReviewCard
+      decided={!pending || decided}
+      draft={draft}
+      onDecision={(decision) => onDecision(decision)}
+      threadId={threadId}
+      toolCallId={toolCallId}
+    />
+  );
+}
+
 export function PageReviewTool() {
   // The thread id the run is in: the card's decide endpoints are `/api/pages/:threadId/...`.
   const threadId = useCopilotChatConfiguration()?.threadId;
-  // Calls this person has already decided, so a completed call draws its outcome (saved link,
-  // declined, deleted) instead of buttons that would ask the server a second time.
-  const [decided, setDecided] = useState<ReadonlyMap<string, boolean>>(
-    new Map(),
-  );
-  const onDecision = useCallback(
-    (toolCallId: string, result: { approved: boolean }) => {
-      setDecided((current) =>
-        new Map(current).set(toolCallId, result.approved),
-      );
-    },
-    [],
-  );
+  const { copilotkit } = useCopilotKit();
+  // Calls this person has already decided, kept in a ref so the registered renderer always reads
+  // the latest without re-registering (which would churn the registry on every decision).
+  const decided = useRef<ReadonlyMap<string, boolean>>(new Map());
+  const recordDecision = (
+    toolCallId: string,
+    decision: { approved: boolean },
+  ) => {
+    decided.current = new Map(decided.current).set(
+      toolCallId,
+      decision.approved,
+    );
+  };
   useRenderTool({
     name: "review_space_page",
     parameters,
     render: ({ toolCallId, parameters: given, status, result }) => {
-      const draft = reviewDraftFrom(given);
-      if (!draft || !threadId) return null;
-      const done = status === "complete" || result !== undefined;
+      if (!threadId) return null;
       return (
-        <PageReviewCard
-          decided={done && decided.has(toolCallId)}
-          draft={draft}
-          onDecision={(decision) => onDecision(toolCallId, decision)}
+        <ReviewSpacePageCall
+          decided={decided.current.has(toolCallId)}
+          given={given as Record<string, unknown> | undefined}
+          onDecision={(decision) => recordDecision(toolCallId, decision)}
+          result={result}
+          status={status}
           threadId={threadId}
           toolCallId={toolCallId}
         />
       );
     },
   });
+
+  // Register directly on the core before paint so the card exists for the in-flight
+  // render; `useRenderTool` above stays the ordinary registration of the same renderer.
+  // The registry entry is rebuilt only when the core or the thread changes; the
+  // decision map lives in a ref, so the handler reads the latest without re-registering.
+  useEffect(() => {
+    if (!threadId) return;
+    const remember = (toolCallId: string, decision: { approved: boolean }) => {
+      decided.current = new Map(decided.current).set(
+        toolCallId,
+        decision.approved,
+      );
+    };
+    copilotkit.addHookRenderToolCall({
+      name: "review_space_page",
+      args: parameters,
+      render: (props) => (
+        <ReviewSpacePageCall
+          decided={decided.current.has(props.toolCallId)}
+          given={props.args as Record<string, unknown> | undefined}
+          onDecision={(decision) => remember(props.toolCallId, decision)}
+          result={props.result}
+          status={props.status}
+          threadId={threadId}
+          toolCallId={props.toolCallId}
+        />
+      ),
+    });
+    return () => {
+      copilotkit.removeHookRenderToolCall("review_space_page");
+    };
+  }, [copilotkit, threadId]);
+
   return null;
 }

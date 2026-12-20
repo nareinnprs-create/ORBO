@@ -98,6 +98,8 @@ test("successful writes update only the current account cache; failures preserve
   const bobKey = userPreferencesQueryOptions("bob").queryKey;
   client.setQueryData(bobKey, {
     messageListEmphasis: "agent",
+    memory: { learningEnabled: true, retentionDays: null },
+    profile: { tone: null },
   });
   const mutation = client
     .getMutationCache()
@@ -119,7 +121,7 @@ test("successful writes update only the current account cache; failures preserve
     method: "PATCH",
     body: JSON.stringify({ messageListEmphasis: "thread" }),
   });
-  expect(client.getQueryData<UserPreferences>(bobKey)).toEqual({
+  expect(client.getQueryData<UserPreferences>(bobKey)).toMatchObject({
     messageListEmphasis: "agent",
   });
   response = async () =>
@@ -131,5 +133,7 @@ test("successful writes update only the current account cache; failures preserve
     client.getQueryData<UserPreferences>(
       userPreferencesQueryOptions("alice").queryKey,
     ),
-  ).toEqual({ messageListEmphasis: "thread" });
+  ).toMatchObject({
+    messageListEmphasis: "thread",
+  });
 });

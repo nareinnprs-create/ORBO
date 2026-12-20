@@ -19,7 +19,26 @@ import type { AuthProviderId } from "@/lib/auth/queries";
 export function ProviderLogo({ provider }: { provider: AuthProviderId }) {
   if (provider === "google") return <GoogleMark />;
   if (provider === "microsoft") return <MicrosoftMark />;
+  if (provider === "apple") return <AppleMark />;
   return <OktaMark />;
+}
+
+/** Apple's mark, in the current foreground colour so it reads in both themes. */
+function AppleMark() {
+  return (
+    <svg
+      aria-hidden="true"
+      className="size-[18px]"
+      focusable="false"
+      viewBox="0 0 24 24"
+      xmlns="http://www.w3.org/2000/svg"
+    >
+      <path
+        d="M16.365 12.79c-.02-2.14 1.75-3.17 1.83-3.22-.99-1.46-2.54-1.66-3.09-1.68-1.32-.13-2.57.77-3.24.77-.67 0-1.7-.75-2.79-.73-1.44.02-2.76.84-3.5 2.12-1.49 2.59-.38 6.43 1.07 8.53.71 1.03 1.55 2.18 2.66 2.14 1.07-.04 1.47-.69 2.76-.69 1.29 0 1.65.69 2.78.67 1.15-.02 1.88-1.05 2.58-2.08.81-1.19 1.15-2.34 1.17-2.4-.03-.01-2.24-.86-2.26-3.43zM14.2 6.5c.59-.71.99-1.7.88-2.69-.85.03-1.88.57-2.49 1.28-.55.63-1.03 1.64-.9 2.61.95.07 1.92-.48 2.51-1.2z"
+        fill="currentColor"
+      />
+    </svg>
+  );
 }
 
 /** Google's four-colour G, at the published path and colours. */

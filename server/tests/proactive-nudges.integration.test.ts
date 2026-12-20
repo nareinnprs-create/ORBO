@@ -30,6 +30,8 @@ const policy: NudgePolicy = {
   quietStartHour: 22,
   quietEndHour: 8,
   timeZone: "UTC",
+  maxPerVersion: 2,
+  snoozeHours: 24,
 };
 
 const store = createProactiveStore(database);

@@ -16,6 +16,7 @@ import {
   PageShell,
 } from "@/components/layout/page-shell";
 import { RowMark } from "@/components/layout/row-mark";
+import { Button } from "@/components/ui/button";
 import {
   Item,
   ItemActions,
@@ -24,6 +25,10 @@ import {
   ItemTitle,
 } from "@/components/ui/item";
 import { Separator } from "@/components/ui/separator";
+import {
+  type JobRole,
+  marketplaceQueryOptions,
+} from "@/lib/plugins/marketplace";
 import {
   type CatalogueItem,
   connectionsQueryOptions,
@@ -95,6 +100,92 @@ function summaryFor(
   const tools = `${server.tools.length} ${server.tools.length === 1 ? "tool" : "tools"}`;
   if (bots === 0) return `${tools} · no Bots`;
   return `${tools} · ${bots} ${bots === 1 ? "Bot" : "Bots"}`;
+}
+
+/** The marketplace shelf (G23): pick a role, see its recommended connectors and starter prompts. */
+function RolePacksSection({
+  catalogue,
+  added,
+}: {
+  catalogue: CatalogueItem[];
+  added: ReadonlySet<string>;
+}) {
+  const marketplace = useQuery(marketplaceQueryOptions());
+  const [role, setRole] = React.useState<JobRole | null>(null);
+  const packs = marketplace.data?.roles ?? [];
+  const chosen = packs.find((pack) => pack.role === role) ?? null;
+  const byKey = new Map(catalogue.map((entry) => [entry.key, entry]));
+  if (packs.length === 0) return null;
+  return (
+    <PageSection
+      description="Pick a role to see the connectors recommended for it and starter prompts you can send as-is."
+      title="Starter packs by role"
+    >
+      <div className="flex flex-wrap gap-2">
+        {packs.map((pack) => (
+          <Button
+            aria-pressed={role === pack.role}
+            key={pack.role}
+            onClick={() => setRole(role === pack.role ? null : pack.role)}
+            size="sm"
+            type="button"
+            variant={role === pack.role ? "default" : "outline"}
+          >
+            {pack.label}
+          </Button>
+        ))}
+      </div>
+      {chosen ? (
+        <div className="mt-4 flex flex-col gap-4">
+          <p className="text-muted-foreground text-sm">{chosen.summary}</p>
+          <div>
+            <p className="mb-2 font-medium text-sm">Recommended connectors</p>
+            <PageRows>
+              {chosen.recommended.map((key) => {
+                const entry = byKey.get(key);
+                if (!entry) return null;
+                const isAdded = added.has(key);
+                return (
+                  <Item
+                    key={key}
+                    render={<Link params={{ key }} to="/admin/plugins/$key" />}
+                    size="sm"
+                  >
+                    <RowMark>
+                      <IconPlug className="size-4" />
+                    </RowMark>
+                    <ItemContent>
+                      <ItemTitle>{entry.title}</ItemTitle>
+                      <ItemDescription>{entry.summary}</ItemDescription>
+                    </ItemContent>
+                    <ItemActions>
+                      <span className="text-muted-foreground text-xs">
+                        {isAdded ? "Connected" : "Not added"}
+                      </span>
+                      <IconChevronRight className="size-4 shrink-0 text-muted-foreground" />
+                    </ItemActions>
+                  </Item>
+                );
+              })}
+            </PageRows>
+          </div>
+          <div>
+            <p className="mb-2 font-medium text-sm">Starter prompts</p>
+            <ul className="flex flex-col gap-2">
+              {chosen.starterPrompts.map((prompt) => (
+                <li
+                  className="rounded-lg border border-border bg-card px-3 py-2 text-sm"
+                  key={prompt}
+                >
+                  {prompt}
+                </li>
+              ))}
+            </ul>
+          </div>
+        </div>
+      ) : null}
+    </PageSection>
+  );
 }
 
 function RouteComponent() {
@@ -199,6 +290,11 @@ function RouteComponent() {
               </PageRows>
             )}
           </PageSection>
+
+          <RolePacksSection
+            added={added}
+            catalogue={plugins.data?.catalogue ?? []}
+          />
 
           <PageSection
             description="Reviewed, first-party servers this build will talk to. Open one to add it."

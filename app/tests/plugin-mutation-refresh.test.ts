@@ -18,6 +18,7 @@ import {
   connectBrokeredWithFieldsMutationOptions,
   disconnectBrokeredMutationOptions,
   enableComposioAppMutationOptions,
+  probePluginServerMutationOptions,
   recheckBrokeredConnectionMutationOptions,
   refreshPluginServerMutationOptions,
   registerOAuthClientMutationOptions,
@@ -26,6 +27,7 @@ import {
   saveSkillMutationOptions,
   setAccountModeMutationOptions,
   setPluginGrantMutationOptions,
+  setPluginServerOptionsMutationOptions,
 } from "../src/lib/plugins/mutations";
 import { pluginKeys } from "../src/lib/plugins/queries";
 
@@ -354,6 +356,10 @@ const NOT_A_MUTATION_FACTORY: Record<string, string> = {
  * that grows a client later stops qualifying and has to move into `REFUSALS`.
  */
 const NOT_A_REFUSABLE_WRITE: Record<string, string> = {
+  setPluginServerOptionsMutationOptions:
+    "Saves per-server options (custom instructions, retry policy). Its own test sits beside the resilience suite.",
+  probePluginServerMutationOptions:
+    "Asks a server whether its tools answer. `POST /probe` writes nothing, and its own test is beside the resilience suite.",
   brokeredConnectionFieldsMutationOptions:
     "Asks an app what it wants typed in. `POST /connect` with no body writes nothing on either outcome, and the factory takes no QueryClient. Its own test is above.",
   connectAccountMutationOptions:
@@ -585,7 +591,21 @@ const ENCODED_REQUESTS: {
   },
 ];
 
-for (const request of ENCODED_REQUESTS) {
+for (const request of [
+  ...ENCODED_REQUESTS,
+  {
+    name: "setting server options",
+    url: `/api/plugins/servers/${ENCODED_ID}/options`,
+    build: setPluginServerOptionsMutationOptions,
+    variables: { serverId: HOSTILE_ID, customInstructions: "Use carefully" },
+  },
+  {
+    name: "probing a server",
+    url: `/api/plugins/servers/${ENCODED_ID}/probe`,
+    build: probePluginServerMutationOptions,
+    variables: HOSTILE_ID,
+  },
+]) {
   test(`${request.name} keeps the id in one segment, whatever is in it`, async () => {
     expect(await requestedBy(request.build, request.variables)).toEqual([
       request.url,
@@ -619,7 +639,7 @@ test("every id these writes interpolate into a URL goes through encodeURICompone
    * path added with no case beside it fails here, which is what keeps the roster from quietly
    * becoming a sample.
    */
-  expect(paths.length).toBe(ENCODED_REQUESTS.length);
+  expect(paths.length).toBe(ENCODED_REQUESTS.length + 2);
 
   /*
    * THE TWO NAMES THAT MAY GO IN RAW, AND WHY NEITHER IS A CALLER'S TEXT. `variables.kind` is

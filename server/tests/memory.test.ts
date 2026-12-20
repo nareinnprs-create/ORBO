@@ -275,6 +275,9 @@ test("creating a near-duplicate returns the live row instead of storing twice", 
   const result = await store.create("owner", {
     content: "i  prefer MORNING meetings!",
   });
+  expect(calls.filter((call) => call.op === "select").at(-1)?.table).toBe(
+    "personal_memories",
+  );
   expect(result.id).toBe("live-1");
   expect(calls.filter((call) => call.op === "insert")).toHaveLength(0);
 });
@@ -289,6 +292,7 @@ test("re-adding a forgotten fact restores its tombstone instead of duplicating",
   };
   const { database, calls } = fakeMemoryDatabase([
     [tombstone],
+    [{ preferences: {} }],
     [{ ...tombstone, content: "x", deletedAt: null, enabled: true }],
   ]);
   const store = createMemoryStore(database as unknown as Database);
@@ -321,6 +325,7 @@ test("forgetting leaves a digest tombstone: re-add restores, re-observe stays fo
   const digest = digestMemoryContent(content);
   const adder = fakeMemoryDatabase([
     [{ id: "m-1", importDigest: digest, deletedAt: new Date() }],
+    [{ preferences: {} }],
     [{ id: "m-1", content, deletedAt: null }],
   ]);
   const restored = await createMemoryStore(
@@ -329,7 +334,10 @@ test("forgetting leaves a digest tombstone: re-add restores, re-observe stays fo
   expect(restored.id).toBe("m-1");
   expect(adder.calls.filter((call) => call.op === "insert")).toHaveLength(0);
 
-  const observer = fakeMemoryDatabase([[{ id: "m-1", deletedAt: new Date() }]]);
+  const observer = fakeMemoryDatabase([
+    [{ preferences: {} }],
+    [{ id: "m-1", deletedAt: new Date() }],
+  ]);
   const observed = await createMemoryStore(
     observer.database as unknown as Database,
   ).formMemory("owner", {
@@ -343,8 +351,10 @@ test("forgetting leaves a digest tombstone: re-add restores, re-observe stays fo
 
 test("a Bot re-phrasing an observed fact dedupes instead of storing twice", async () => {
   const { database, calls } = fakeMemoryDatabase([
+    [{ preferences: {} }],
     [],
     [{ id: "m-9" }],
+    [{ preferences: {} }],
     [{ id: "m-9", deletedAt: null }],
   ]);
   const store = createMemoryStore(database as unknown as Database);
@@ -368,6 +378,8 @@ test("sync skips re-importing content that matches a delete tombstone", async ()
   const { database, calls } = fakeMemoryDatabase([
     [{ id: "s-1", ownerUserId: "owner", enabled: true }],
     [{ digest: digestMemoryContent(forgotten) }],
+    [],
+    [{ preferences: {} }],
     [],
     [],
   ]);

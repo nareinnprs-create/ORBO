@@ -5,7 +5,9 @@ import {
   PageSection,
   PageShell,
 } from "@/components/layout/page-shell";
+import { LanguagePreference } from "@/components/settings/language-preference";
 import { MessageListPreference } from "@/components/settings/message-list-preference";
+import { PersonalContextSection } from "@/components/settings/personal-context";
 import { StandingInstructions } from "@/components/settings/standing-instructions";
 import { useTheme } from "@/components/theme-provider";
 import {
@@ -56,6 +58,8 @@ function RouteComponent() {
               />
             </ItemActions>
           </Item>
+          {/* G44: the language picker - English plus the second-locale stub. */}
+          <LanguagePreference />
         </PageRows>
         <MessageListPreference />
       </PageSection>
@@ -64,6 +68,8 @@ function RouteComponent() {
        * screen that changes what a coworker says rather than what this browser looks like.
        */}
       <StandingInstructions />
+      {/* G15/G16: one profile every Bot reads, and what the desktop last reported. */}
+      <PersonalContextSection />
       {/*
        * Drawn from the same registry the listeners match against, so this list is what the keys
        * actually do rather than what somebody remembered they did. Read-only on purpose: these

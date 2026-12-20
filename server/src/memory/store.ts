@@ -11,17 +11,35 @@ import {
   sql,
 } from "drizzle-orm";
 import type { Database } from "../db/client";
+import { users } from "../db/schema/core";
 import { memorySources, personalMemories } from "../db/schema/memory";
 import {
   type FormedMemoryInput,
   formedMemorySchema,
   type ImportedMemory,
   MemoryNotFoundError,
+  type MemoryPrefs,
   MemoryRefusedError,
+  type MinedMemoryInput,
   parseMemoryInput,
   parseMemoryPatch,
+  parseMemoryPrefs,
   parseMemorySourceInput,
+  type RetentionDays,
 } from "./types";
+
+/**
+ * A memory the person may still be given: on, not forgotten, and inside the retention window.
+ *
+ * The window is a predicate rather than a delete, so changing it takes effect on the next read and
+ * the sweep below only reclaims what it already hides.
+ */
+function liveMemory(now: Date) {
+  return and(
+    isNull(personalMemories.deletedAt),
+    sql`(${personalMemories.expiresAt} is null or ${personalMemories.expiresAt} > ${now})`,
+  );
+}
 
 /**
  * Near-duplicate folding for the write path. Case, punctuation and run-together whitespace carry
@@ -41,7 +59,31 @@ export function digestMemoryContent(content: string): string {
     .digest("hex");
 }
 
+/** A stored retention value as one of the offered choices, or null (keep forever). */
+function toRetentionDays(value: unknown): RetentionDays | null {
+  return value === 30 || value === 90 || value === 180 || value === 365
+    ? value
+    : null;
+}
+
 export function createMemoryStore(database: Database) {
+  const readPrefs = async (ownerUserId: string): Promise<MemoryPrefs> => {
+    const [row] = await database
+      .select({ preferences: users.preferences })
+      .from(users)
+      .where(eq(users.id, ownerUserId))
+      .limit(1);
+    const stored = row?.preferences?.memory;
+    return {
+      learningEnabled: stored?.learningEnabled ?? true,
+      retentionDays: toRetentionDays(stored?.retentionDays),
+    };
+  };
+  const expiryFor = (prefs: MemoryPrefs, at: Date) =>
+    prefs.retentionDays === null
+      ? null
+      : new Date(at.getTime() + prefs.retentionDays * 24 * 60 * 60 * 1_000);
+
   const getSource = async (ownerUserId: string, id: string) => {
     const [row] = await database
       .select()
@@ -56,6 +98,7 @@ export function createMemoryStore(database: Database) {
     return row;
   };
   return {
+    readPrefs,
     async list(ownerUserId: string) {
       return database
         .select()
@@ -63,11 +106,66 @@ export function createMemoryStore(database: Database) {
         .where(
           and(
             eq(personalMemories.ownerUserId, ownerUserId),
-            isNull(personalMemories.deletedAt),
+            liveMemory(new Date()),
           ),
         )
         .orderBy(desc(personalMemories.updatedAt))
         .limit(500);
+    },
+    /** Change the person's memory preferences, and re-date their rows to match the new window. */
+    async setPrefs(ownerUserId: string, input: unknown) {
+      const patch = parseMemoryPrefs(input);
+      const current = await readPrefs(ownerUserId);
+      const next: MemoryPrefs = {
+        learningEnabled: patch.learningEnabled ?? current.learningEnabled,
+        retentionDays:
+          "retentionDays" in patch
+            ? (patch.retentionDays ?? null)
+            : current.retentionDays,
+      };
+      const [user] = await database
+        .update(users)
+        .set({
+          // Merge in Postgres, as user preferences do, so a concurrent change to another key stays.
+          preferences: sql`jsonb_set(coalesce(${users.preferences}, '{}'::jsonb), '{memory}', coalesce(${users.preferences}->'memory', '{}'::jsonb) || ${JSON.stringify(next)}::jsonb)`,
+          updatedAt: new Date(),
+        })
+        .where(eq(users.id, ownerUserId))
+        .returning({ preferences: users.preferences });
+      if (!user) throw new Error("Memory preferences could not be saved.");
+      if ("retentionDays" in patch) {
+        await database
+          .update(personalMemories)
+          .set({
+            expiresAt:
+              next.retentionDays === null
+                ? null
+                : sql`${personalMemories.updatedAt} + make_interval(days => ${next.retentionDays})`,
+          })
+          .where(
+            and(
+              eq(personalMemories.ownerUserId, ownerUserId),
+              isNull(personalMemories.deletedAt),
+            ),
+          );
+      }
+      return {
+        learningEnabled: user.preferences?.memory?.learningEnabled ?? true,
+        retentionDays: toRetentionDays(user.preferences?.memory?.retentionDays),
+      } satisfies MemoryPrefs;
+    },
+    /** Reclaim rows past their retention window. Returns how many were purged. */
+    async purgeExpired(now = new Date()) {
+      const rows = await database
+        .delete(personalMemories)
+        .where(
+          and(
+            isNotNull(personalMemories.expiresAt),
+            lte(personalMemories.expiresAt, now),
+          ),
+        )
+        .returning({ id: personalMemories.id });
+      return rows.length;
     },
     async create(ownerUserId: string, input: unknown) {
       const parsed = parseMemoryInput(input);
@@ -89,6 +187,7 @@ export function createMemoryStore(database: Database) {
       if (live) return live;
       const tombstone = candidates[0];
       if (tombstone) {
+        const restoredPrefs = await readPrefs(ownerUserId);
         const [restored] = await database
           .update(personalMemories)
           .set({
@@ -98,6 +197,7 @@ export function createMemoryStore(database: Database) {
             reviewState: "confirmed",
             deletedAt: null,
             updatedAt: new Date(),
+            expiresAt: expiryFor(restoredPrefs, new Date()),
           })
           .where(
             and(
@@ -109,6 +209,8 @@ export function createMemoryStore(database: Database) {
         if (!restored) throw new Error("Memory restore returned no row.");
         return restored;
       }
+      const now = new Date();
+      const prefs = await readPrefs(ownerUserId);
       const [row] = await database
         .insert(personalMemories)
         .values({
@@ -117,6 +219,9 @@ export function createMemoryStore(database: Database) {
           ...parsed,
           reviewState: "confirmed",
           importDigest: digest,
+          ...(expiryFor(prefs, now)
+            ? { expiresAt: expiryFor(prefs, now) }
+            : {}),
         })
         .returning();
       if (!row) throw new Error("Memory insert returned no row.");
@@ -140,6 +245,11 @@ export function createMemoryStore(database: Database) {
       if (!parsed.success)
         throw new MemoryRefusedError(
           parsed.error.issues[0]?.message ?? "Invalid memory.",
+        );
+      const prefs = await readPrefs(ownerUserId);
+      if (prefs.learningEnabled === false)
+        throw new MemoryRefusedError(
+          "Memory learning is turned off in your memory settings.",
         );
       const digest = digestMemoryContent(parsed.data.content);
       const [existing] = await database
@@ -182,6 +292,9 @@ export function createMemoryStore(database: Database) {
           sourceLink: parsed.data.sourceLink ?? null,
           observedAt,
           importDigest: digest,
+          ...(expiryFor(prefs, observedAt)
+            ? { expiresAt: expiryFor(prefs, observedAt) }
+            : {}),
         })
         .onConflictDoNothing({
           target: [personalMemories.ownerUserId, personalMemories.importDigest],
@@ -207,6 +320,120 @@ export function createMemoryStore(database: Database) {
       if (!raced) throw new Error("Memory insert returned no row.");
       return { id: raced.id, duplicate: true, forgotten: !!raced.deletedAt };
     },
+    /**
+     * A fact mining derived from a conversation, with how many separate corrections backed it.
+     *
+     * One row per person and content. A second sighting of the same fact raises its evidence count
+     * and its ranking rather than storing a copy; a forgotten row is never restored by mining, only
+     * reported. Learning turned off refuses the write, the same as a Bot-observed memory.
+     */
+    async mineMemory(ownerUserId: string, input: MinedMemoryInput) {
+      const parsed = formedMemorySchema.safeParse({
+        content: input.content,
+        sourceApp: input.sourceApp,
+        ...(input.observedAt ? { observedAt: input.observedAt } : {}),
+      });
+      if (!parsed.success)
+        throw new MemoryRefusedError(
+          parsed.error.issues[0]?.message ?? "Invalid memory.",
+        );
+      const prefs = await readPrefs(ownerUserId);
+      if (prefs.learningEnabled === false)
+        throw new MemoryRefusedError(
+          "Memory learning is turned off in your memory settings.",
+        );
+      const evidence = Math.max(1, Math.min(99, input.evidenceCount ?? 1));
+      const digest = digestMemoryContent(parsed.data.content);
+      const observedAt = parsed.data.observedAt ?? new Date();
+      const [existing] = await database
+        .select({
+          id: personalMemories.id,
+          deletedAt: personalMemories.deletedAt,
+          evidenceCount: personalMemories.evidenceCount,
+          reviewState: personalMemories.reviewState,
+          enabled: personalMemories.enabled,
+        })
+        .from(personalMemories)
+        .where(
+          and(
+            eq(personalMemories.ownerUserId, ownerUserId),
+            eq(personalMemories.formedBy, "mining"),
+            eq(personalMemories.importDigest, digest),
+          ),
+        )
+        .limit(1);
+      if (existing) {
+        if (existing.deletedAt)
+          return { id: existing.id, duplicate: true, forgotten: true };
+        // Only the evidence grows on a repeat: the person's edit, their switch and their review
+        // state are theirs, and a later conversation agreeing with them does not undo any of it.
+        const [bumped] = await database
+          .update(personalMemories)
+          .set({
+            evidenceCount: sql`greatest(coalesce(${personalMemories.evidenceCount}, 1), ${evidence})`,
+            lastReinforcedAt: new Date(),
+            updatedAt: new Date(),
+          })
+          .where(
+            and(
+              eq(personalMemories.id, existing.id),
+              eq(personalMemories.ownerUserId, ownerUserId),
+              isNull(personalMemories.deletedAt),
+            ),
+          )
+          .returning({ id: personalMemories.id });
+        return {
+          id: bumped?.id ?? existing.id,
+          duplicate: true,
+          forgotten: false,
+        };
+      }
+      const [row] = await database
+        .insert(personalMemories)
+        .values({
+          id: randomUUID(),
+          ownerUserId,
+          content: parsed.data.content,
+          provenance:
+            `${parsed.data.sourceApp}, learned from conversation ${observedAt.toISOString()}`.slice(
+              0,
+              500,
+            ),
+          reviewState: "unreviewed",
+          formedBy: "mining",
+          formedByAgentId: input.agentId,
+          evidenceCount: evidence,
+          lastReinforcedAt: observedAt,
+          sourceApp: parsed.data.sourceApp,
+          observedAt,
+          importDigest: digest,
+          ...(expiryFor(prefs, observedAt)
+            ? { expiresAt: expiryFor(prefs, observedAt) }
+            : {}),
+        })
+        .onConflictDoNothing({
+          target: [personalMemories.ownerUserId, personalMemories.importDigest],
+          where: sql`${personalMemories.formedBy} = 'mining'`,
+        })
+        .returning({ id: personalMemories.id });
+      if (row) return { id: row.id, duplicate: false, forgotten: false };
+      const [raced] = await database
+        .select({
+          id: personalMemories.id,
+          deletedAt: personalMemories.deletedAt,
+        })
+        .from(personalMemories)
+        .where(
+          and(
+            eq(personalMemories.ownerUserId, ownerUserId),
+            eq(personalMemories.formedBy, "mining"),
+            eq(personalMemories.importDigest, digest),
+          ),
+        )
+        .limit(1);
+      if (!raced) throw new Error("Memory insert returned no row.");
+      return { id: raced.id, duplicate: true, forgotten: !!raced.deletedAt };
+    },
     async update(ownerUserId: string, id: string, input: unknown) {
       const patch = parseMemoryPatch(input);
       const [row] = await database
@@ -214,6 +441,12 @@ export function createMemoryStore(database: Database) {
         .set({
           ...patch,
           ...(patch.content ? { reviewState: "edited" as const } : {}),
+          // A re-enabled row gets a fresh window: a pause must not expire the moment it is lifted.
+          ...(patch.enabled === true
+            ? {
+                expiresAt: sql`case when ${personalMemories.expiresAt} is null then null else now() + (${personalMemories.expiresAt} - ${personalMemories.updatedAt}) end`,
+              }
+            : {}),
           updatedAt: new Date(),
         })
         .where(
@@ -386,12 +619,73 @@ export function createMemoryStore(database: Database) {
             .map((row) => row.digest)
             .filter((digest): digest is string => digest !== null),
         );
+        // Rows the person already has outside this source, so a sync does not store the same fact
+        // twice under two ids; a sync that already holds the row keeps its own update path.
+        const existing = await transaction
+          .select({
+            digest: personalMemories.importDigest,
+            content: personalMemories.content,
+            sourceId: personalMemories.sourceId,
+            externalId: personalMemories.externalId,
+          })
+          .from(personalMemories)
+          .where(
+            and(
+              eq(personalMemories.ownerUserId, ownerUserId),
+              isNull(personalMemories.deletedAt),
+            ),
+          );
+        const incomingContent = new Set(
+          records.map((record) => digestMemoryContent(record.content)),
+        );
+        const incomingExternal = new Set(
+          records.map((record) => record.externalId),
+        );
+        // A row is "elsewhere" only when its fact is NOT one of the records this sync is about to
+        // write: a re-sync of a changed source must update its own row, not skip it as a duplicate.
+        // Rows from another source suppress a fact the person already has. Rows from this same
+        // source are the update path's own when the sync rewrites the same external id (content
+        // changed in place) or the same content; an old row whose external id is gone from this
+        // sync is a duplicate only if its content matches an incoming fact.
+        const elsewhere = new Set(
+          existing
+            .filter((row) => {
+              if (row.sourceId !== sourceId) return true;
+              if (
+                row.externalId !== null &&
+                incomingExternal.has(row.externalId)
+              ) {
+                return false;
+              }
+              return !incomingContent.has(digestMemoryContent(row.content));
+            })
+            .flatMap((row) => [
+              ...(row.digest ? [row.digest] : []),
+              digestMemoryContent(row.content),
+            ]),
+        );
+        const [owner] = await transaction
+          .select({ preferences: users.preferences })
+          .from(users)
+          .where(eq(users.id, ownerUserId))
+          .limit(1);
+        const prefs: MemoryPrefs = {
+          learningEnabled: owner?.preferences?.memory?.learningEnabled ?? true,
+          retentionDays: toRetentionDays(
+            owner?.preferences?.memory?.retentionDays,
+          ),
+        };
         for (const record of records) {
+          const folded = digestMemoryContent(record.content);
           if (
             suppressed.has(record.digest) ||
-            suppressed.has(digestMemoryContent(record.content))
+            suppressed.has(folded) ||
+            elsewhere.has(record.digest) ||
+            elsewhere.has(folded)
           )
             continue;
+          const observedAt = new Date();
+          const expiresAt = expiryFor(prefs, observedAt);
           await transaction
             .insert(personalMemories)
             .values({
@@ -405,7 +699,8 @@ export function createMemoryStore(database: Database) {
               formedBy: "import",
               sourceApp: source.title,
               sourceRef: source.toolRef,
-              observedAt: new Date(),
+              observedAt,
+              ...(expiresAt ? { expiresAt } : {}),
             })
             .onConflictDoUpdate({
               target: [personalMemories.sourceId, personalMemories.externalId],
@@ -465,6 +760,8 @@ export function createMemoryStore(database: Database) {
             ),
           )
         : undefined;
+      // Mined facts are the person's own standing intent: every Bot reads them, like a fact the
+      // person typed. A Bot-observed fact stays with the Bot that observed it.
       const personOrSource = and(
         sql`${personalMemories.formedBy} <> 'bot'`,
         or(
@@ -474,24 +771,34 @@ export function createMemoryStore(database: Database) {
             : sql`false`,
         ),
       );
-      return database
-        .select()
-        .from(personalMemories)
-        .where(
-          and(
-            eq(personalMemories.ownerUserId, ownerUserId),
-            eq(personalMemories.enabled, true),
-            isNull(personalMemories.deletedAt),
-            formedByThisBot
-              ? or(formedByThisBot, personOrSource)
-              : personOrSource,
-            term
-              ? sql`strpos(lower(${personalMemories.content}), lower(${term})) > 0`
-              : undefined,
-          ),
-        )
-        .orderBy(desc(personalMemories.updatedAt))
-        .limit(40);
+      return (
+        database
+          .select()
+          .from(personalMemories)
+          .where(
+            and(
+              eq(personalMemories.ownerUserId, ownerUserId),
+              eq(personalMemories.enabled, true),
+              liveMemory(new Date()),
+              formedByThisBot
+                ? or(formedByThisBot, personOrSource)
+                : personOrSource,
+              term
+                ? sql`strpos(lower(${personalMemories.content}), lower(${term})) > 0`
+                : undefined,
+            ),
+          )
+          // Repeated corrections rank first: two or more separate corrections outrank a one-off
+          // fact, and among equals the most recently reinforced or changed wins.
+          .orderBy(
+            desc(sql`(coalesce(${personalMemories.evidenceCount}, 1) >= 2)`),
+            desc(sql`coalesce(${personalMemories.evidenceCount}, 1)`),
+            desc(
+              sql`coalesce(${personalMemories.lastReinforcedAt}, ${personalMemories.updatedAt})`,
+            ),
+          )
+          .limit(40)
+      );
     },
   };
 }

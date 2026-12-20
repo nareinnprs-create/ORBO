@@ -118,6 +118,47 @@ export interface ComputerProvider {
    * exactly as it was before any of this existed.
    */
   sessionOf?(botId: string): Promise<string | undefined>;
+  /**
+   * G9: push the per-Bot parity controls (tunnel, forever box) to the computer process. Optional:
+   * a provider that cannot reach the computer's HTTP surface leaves it to the next action.
+   */
+  pushParity?(
+    botId: string,
+    controls: { tunnel?: boolean; forever?: boolean },
+  ): Promise<void>;
+}
+
+/** The HTTP push shared by the supervisor and shared providers (both reach the computer). */
+export function pushParityOverHttp(
+  baseUrl: string,
+  botId: string,
+  controls: { tunnel?: boolean; forever?: boolean },
+  options: { token?: string; fetchImpl?: typeof fetch } = {},
+): Promise<void> {
+  const doFetch = options.fetchImpl ?? fetch;
+  const headers = {
+    "content-type": "application/json",
+    "x-orbo-bot-id": botId,
+    ...(options.token ? { "x-orbo-computer-token": options.token } : {}),
+  };
+  const calls: Promise<unknown>[] = [];
+  if (controls.tunnel !== undefined)
+    calls.push(
+      doFetch(`${baseUrl.replace(/\/$/, "")}/tunnel`, {
+        method: "PUT",
+        headers,
+        body: JSON.stringify({ enabled: controls.tunnel }),
+      }),
+    );
+  if (controls.forever !== undefined)
+    calls.push(
+      doFetch(`${baseUrl.replace(/\/$/, "")}/forever`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ enabled: controls.forever }),
+      }),
+    );
+  return Promise.all(calls).then(() => undefined);
 }
 
 export type SharedComputerProviderOptions = {
@@ -190,6 +231,12 @@ export function createSharedComputerProvider(
     async locate(_botId: string): Promise<string> {
       return options.baseUrl;
     },
+
+    pushParity: (botId, controls) =>
+      pushParityOverHttp(options.baseUrl, botId, controls, {
+        ...(options.token ? { token: options.token } : {}),
+        ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+      }),
 
     /**
      * Which run of this Bot's browser is current, asked of the computer itself.

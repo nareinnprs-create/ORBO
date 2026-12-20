@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useState } from "react";
+import { ComputerParitySection } from "@/components/computer/computer-parity";
 import {
   PageEmpty,
   PageRows,
@@ -210,6 +211,7 @@ function ComputersPage() {
                     </Button>
                   </ItemActions>
                 </Item>
+                <ComputerParitySection botId={computer.botId} />
                 {index !== computers.length - 1 && <Separator />}
               </StaggerItem>
             ))}

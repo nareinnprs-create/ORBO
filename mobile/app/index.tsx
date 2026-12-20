@@ -40,7 +40,7 @@ export default function Home() {
   const loadOptions = useCallback(
     () =>
       api<{
-        authProviders?: ("google" | "microsoft" | "okta")[];
+        authProviders?: ("google" | "microsoft" | "okta" | "apple")[];
         ssoConfigured?: boolean;
       }>("/api/capabilities"),
     [],

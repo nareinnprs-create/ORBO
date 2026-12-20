@@ -136,6 +136,11 @@ export type ApprovalPreferences = {
   enabled: boolean;
   autoReview: boolean;
   hostCommands: HostCommandPolicy;
+  /**
+   * G12: safety sampling on outbound sends. Every Nth send is auto-reviewed even when no rule or
+   * preference asks; 0 switches sampling off.
+   */
+  sendSampleRate: number;
 };
 export type ApprovalTeamSettings = {
   enforceAutoReview: boolean;
@@ -207,6 +212,11 @@ export type ApprovalPolicyStore = {
 export type ApprovalPermit = {
   replay?: unknown;
   complete(result: unknown): Promise<void>;
+  /**
+   * G12: set when this action was auto-reviewed as part of safety sampling rather than because a
+   * rule or preference asked. The caller records the sampled verdict on its own trail.
+   */
+  sampled?: boolean;
 };
 export type ApprovalGate = (
   candidate: ApprovalCandidate,

@@ -49,6 +49,7 @@ import {
 } from "./learning/runtime";
 import type { LearningSettingsStore } from "./learning/settings";
 import {
+  ContextBlockMiddleware,
   type LoadPersonalMemory,
   PersonalMemoryMiddleware,
 } from "./memory/tools";
@@ -375,6 +376,8 @@ export function builtInAgentConfiguration(
   standingInstructions?: string | null,
   planModel?: PlanModel,
   learnedSkills?: LearnedSkillInvocation,
+  /** Per-server guidance (G24): catalogue note plus deployment custom instructions. */
+  instructionsByServer: Readonly<Record<string, string>> = {},
 ): AgentLoopConfig {
   if (!apiKey && !planModel) {
     return {
@@ -426,8 +429,8 @@ export function builtInAgentConfiguration(
       PROVENANCE_GUIDANCE,
       // How to read the untrusted-content envelope every outside result arrives in.
       UNTRUSTED_GUIDANCE,
-      ...(grantedToolGuidance(tools, connectedVendors)
-        ? [grantedToolGuidance(tools, connectedVendors)]
+      ...(grantedToolGuidance(tools, connectedVendors, instructionsByServer)
+        ? [grantedToolGuidance(tools, connectedVendors, instructionsByServer)]
         : []),
       ...(computerGuidance ? [computerGuidance] : []),
       ...(learnedSkills?.catalog ? [learnedSkills.catalog] : []),
@@ -526,6 +529,15 @@ export async function buildAgents(
   markAttachmentsSent?: MarkAttachmentsSent,
   acquireLearnedSkills?: AcquireLearnedSkills,
   loadPersonalMemory?: LoadPersonalMemory,
+  /**
+   * G15/G16: the personal context every Bot reads (name, tone, counts) and the latest workspace
+   * report (app and window). Both are resolved per build and attached as the same middleware the
+   * personal memory uses, so every Bot — built-in and remote alike — carries them.
+   */
+  loadPersonalContext?: () => Promise<string>,
+  loadWorkspaceContext?: () => Promise<string>,
+  /** Per-server guidance (G24). Appended last for the positional reason above. */
+  loadServerInstructions?: () => Promise<Record<string, string>>,
 ): Promise<Record<string, AbstractAgent>> {
   let vendors: readonly string[] = [];
   try {
@@ -549,6 +561,17 @@ export async function buildAgents(
    * A failed read costs a paragraph, not a conversation. Report it once per build so operators can
    * distinguish a failed read from a person who has written no instructions.
    */
+  /*
+   * G15/G16: read once per build, for every Bot, and never fatal. A failed read is a missing
+   * paragraph, not a failed run.
+   */
+  const [personalContext, workspaceContext] = await Promise.all([
+    loadPersonalContext?.().catch(() => "") ?? Promise.resolve(""),
+    loadWorkspaceContext?.().catch(() => "") ?? Promise.resolve(""),
+  ]);
+  // Per-server guidance is best-effort like vendors: losing it must not prevent a run.
+  const instructionsByServer: Readonly<Record<string, string>> =
+    (await loadServerInstructions?.().catch(() => ({}))) ?? {};
   let instructions: string | null = null;
   if (agents.some((agent) => agent.type === "built_in")) {
     try {
@@ -582,9 +605,20 @@ export async function buildAgents(
           loadAttachment,
           markAttachmentsSent,
           acquireLearnedSkills,
+          instructionsByServer,
         );
         if (loadPersonalMemory)
           built.use(new PersonalMemoryMiddleware(agent.id, loadPersonalMemory));
+        if (personalContext || workspaceContext) {
+          const personal = personalContext;
+          const workspace = workspaceContext;
+          built.use(
+            new ContextBlockMiddleware({
+              ...(personal ? { personal: async () => personal } : {}),
+              ...(workspace ? { workspace: async () => workspace } : {}),
+            }),
+          );
+        }
         return [agent.id, built];
       }),
     ),
@@ -845,6 +879,8 @@ async function buildAgent(
   /** How this run records that those files were sent. See {@link buildAgents}. */
   markAttachmentsSent?: MarkAttachmentsSent,
   acquireLearnedSkills?: AcquireLearnedSkills,
+  /** Per-server guidance (G24), resolved once per build by {@link buildAgents}. */
+  instructionsByServer: Readonly<Record<string, string>> = {},
 ): Promise<AbstractAgent> {
   if (agent.type === "unavailable") {
     return new UnavailableAgent(agent);
@@ -948,6 +984,7 @@ async function buildAgent(
       acquireLearnedSkills,
       handoff,
       initiator,
+      instructionsByServer,
     );
   }
 
@@ -981,6 +1018,7 @@ async function buildAgent(
             )
           : undefined,
         learnedSkills,
+        instructionsByServer,
       ),
       loadAttachment,
       markAttachmentsSent,
@@ -1249,6 +1287,8 @@ function remoteAgentWithStandingRole(
   acquireLearnedSkills?: AcquireLearnedSkills,
   coordination?: HandoffForRun,
   initiator?: AuditInitiator,
+  /** Per-server guidance (G24): catalogue note plus deployment custom instructions. */
+  instructionsByServer: Readonly<Record<string, string>> = {},
 ) {
   /*
    * What this Bot holds, as a second standing message.
@@ -1266,7 +1306,11 @@ function remoteAgentWithStandingRole(
    * run is never told it holds a system it cannot reach on this turn.
    */
   const holdingsMessageFor = (offered: GrantedTool[]) => {
-    const holdings = grantedToolGuidance(offered, connectedVendors);
+    const holdings = grantedToolGuidance(
+      offered,
+      connectedVendors,
+      instructionsByServer,
+    );
     return holdings
       ? {
           id: `granted-tools:${agent.id}`,
@@ -1877,6 +1921,10 @@ export async function resolveRuntimeAgents(
   markAttachmentsSent?: MarkAttachmentsSent,
   acquireLearnedSkills?: AcquireLearnedSkills,
   loadPersonalMemory?: LoadPersonalMemory,
+  loadPersonalContext?: () => Promise<string>,
+  loadWorkspaceContext?: () => Promise<string>,
+  /** Per-server guidance (G24). Appended last for the positional reason above. */
+  loadServerInstructions?: () => Promise<Record<string, string>>,
 ): Promise<Record<string, AbstractAgent>> {
   const all = await loadAgents();
   if (all.length === 0) {
@@ -1913,6 +1961,9 @@ export async function resolveRuntimeAgents(
     markAttachmentsSent,
     acquireLearnedSkills,
     loadPersonalMemory,
+    loadPersonalContext,
+    loadWorkspaceContext,
+    loadServerInstructions,
   );
 }
 

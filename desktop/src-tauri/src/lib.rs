@@ -1,5 +1,6 @@
 //! The parts of the shell that are worth testing without a window around them.
 pub mod acquire;
+pub mod always_on;
 pub mod ask;
 pub mod deployment;
 pub mod deployment_release;
@@ -8,10 +9,12 @@ pub mod env;
 pub mod guard;
 pub mod harness;
 pub mod host_access;
+pub mod imessage;
 pub mod install;
 pub mod intelligence;
 pub mod organization_auth;
 pub mod plan;
+pub mod presence;
 pub mod preparation;
 pub mod problem;
 pub mod provider;

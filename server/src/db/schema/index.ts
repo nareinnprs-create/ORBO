@@ -1,6 +1,7 @@
 /** One import path for every table, with schema files grouped by owner. */
 
 export * from "./admin";
+export * from "./announcements";
 export * from "./approvals";
 export * from "./components";
 export * from "./computer";
@@ -8,6 +9,8 @@ export * from "./core";
 export * from "./coworker";
 export * from "./delivery";
 export * from "./demonstrations";
+export * from "./enterprise";
+export * from "./feedback";
 export * from "./group";
 export * from "./learning";
 export * from "./lifecycle";
@@ -15,6 +18,8 @@ export * from "./memory";
 export * from "./monitors";
 export * from "./notifications";
 export * from "./pages";
+export * from "./parity";
+export * from "./passkeys";
 export * from "./passwords";
 export * from "./plugins";
 export * from "./proactive";
@@ -24,6 +29,7 @@ export * from "./sends";
 export * from "./shared-use";
 export * from "./spaces";
 export * from "./team-bots";
+export * from "./telemetry";
 export * from "./threads";
 export * from "./turns";
 export * from "./voice";

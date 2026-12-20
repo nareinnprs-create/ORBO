@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { Message } from "@ag-ui/client";
 import { z } from "zod";
 import type {
@@ -283,6 +284,29 @@ export async function reviewAction(input: {
 }
 
 /**
+ * G12: whether this outbound send falls in the safety sample.
+ *
+ * Deterministic on the action digest rather than random, so a retried send is sampled the same way
+ * and two replicas agree. `rate` of 0 switches sampling off; 1 samples every send; N samples one in
+ * N. Only outbound sends (`send/email`, `send/slack`) are sampled here - the reviewer still runs on
+ * everything `reviewable` when auto-review is on.
+ */
+export function sampledSend(
+  candidate: ApprovalCandidate,
+  rate: number,
+): boolean {
+  if (!Number.isInteger(rate) || rate <= 0) return false;
+  if (!/^send\/(email|slack)$/.test(candidate.toolRef)) return false;
+  if (rate === 1) return true;
+  const digest = createHash("sha256")
+    .update(
+      `${candidate.actorId}:${candidate.botId}:${candidate.toolRef}:${candidate.scope}:${JSON.stringify(candidate.args ?? null)}`,
+    )
+    .digest();
+  return digest[0] % rate === 0;
+}
+
+/**
  * The whole decision, layer by layer. Safety first and unconditionally; then the strictest rule;
  * then the reviewer where it applies; then the person's own "ask before making changes" default.
  */
@@ -297,6 +321,8 @@ export async function decideAction(input: {
   /** Whether the read tier auto-runs. False (an administrator's floor) asks before reads too. */
   autoRunReads?: boolean;
   model?: ReviewModel;
+  /** G12: sample one in N outbound sends for auto-review even when auto-review is off. */
+  sendSampleRate?: number;
 }): Promise<ApprovalPolicyOutcome> {
   const { candidate } = input;
   const safety = safetyRequirement(candidate);
@@ -324,8 +350,10 @@ export async function decideAction(input: {
       ruleId: matched.rule.id,
       reason: "A rule hands this kind of action to the person.",
     };
+  const sampled = sampledSend(candidate, input.sendSampleRate ?? 0);
   const review =
     (input.autoReview && reviewable(candidate)) ||
+    sampled ||
     matched?.rule.behaviour === "pre_approved"
       ? await reviewAction({
           model: input.model,
@@ -358,7 +386,8 @@ export async function decideAction(input: {
       reason: SAFETY_REASONS[category],
       review,
     };
-  if (review && input.autoReview && reviewable(candidate)) {
+  // G12: a sampled send is reviewed even when auto-review is off. The reviewer can only stop it.
+  if (review && (sampled || (input.autoReview && reviewable(candidate)))) {
     if (review.verdict === "hand_off")
       return {
         behaviour: "hand_off",

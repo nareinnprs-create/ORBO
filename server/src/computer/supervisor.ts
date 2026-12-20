@@ -13,7 +13,11 @@
  * honest about being one shared computer.
  */
 
-import type { ComputerLocation, ComputerProvider } from "./provider";
+import {
+  type ComputerLocation,
+  type ComputerProvider,
+  pushParityOverHttp,
+} from "./provider";
 import type { ComputerStatus } from "./schema";
 
 type SupervisorComputerLocation = {
@@ -252,5 +256,17 @@ export function createDockerSupervisorProvider(
     },
 
     list,
+
+    async pushParity(botId, controls) {
+      const state = (await call(
+        `/computers/${encodeURIComponent(botId)}/ensure`,
+      )) as SupervisorComputerLocation;
+      const url = state?.url ?? (state?.port ? hostForPort(state.port) : null);
+      if (!url) return;
+      await pushParityOverHttp(url, botId, controls, {
+        ...(options.token ? { token: options.token } : {}),
+        ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+      });
+    },
   };
 }

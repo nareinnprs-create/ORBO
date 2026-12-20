@@ -1,5 +1,6 @@
 import type { Context, MiddlewareHandler } from "hono";
 import { Hono } from "hono";
+import { parseVisualEditIntent } from "../../../agent-orbo-computer/src/remote";
 import { downloadHeaders } from "../../../shared/file-download";
 import type { BotAccessCheck } from "../agents/profile-policy";
 import type { AuditReader } from "../audit";
@@ -696,6 +697,65 @@ export function createComputerRoutes(
         contents: body.contents,
         append: body.append === true,
       });
+    }),
+  );
+
+  /*
+   * G9-G11: computer parity controls, per Bot.
+   *
+   * The tunnel toggle and the forever box are pushed to the computer (see gateway.parity); the
+   * hosted session and the visual editor answer from the same seam. A deployment whose gateway was
+   * built without parity wiring answers 503 rather than pretending the control took effect.
+   */
+  routes.get("/:botId/parity", (context) => {
+    if (!gateway.parity)
+      return context.json({ error: "Computer controls are unavailable." }, 503);
+    return context.json(gateway.parity.get(context.req.param("botId")));
+  });
+
+  routes.put("/:botId/parity", (context) =>
+    act(context, async (botId, _actor, body) => {
+      if (!gateway.parity)
+        return { error: "Computer controls are unavailable." };
+      const patch: {
+        tunnel?: boolean;
+        forever?: boolean;
+        localUse?: boolean;
+      } = {};
+      for (const key of ["tunnel", "forever", "localUse"] as const) {
+        if (body?.[key] !== undefined) {
+          if (typeof body[key] !== "boolean")
+            return { error: `${key} must be true or false.` };
+          patch[key] = body[key];
+        }
+      }
+      if (Object.keys(patch).length === 0)
+        return { error: "Choose a control to change." };
+      return gateway.parity.set(botId, patch);
+    }),
+  );
+
+  /** G10: the hosted browser session as the live view surface lists it. */
+  routes.get("/:botId/remote-session", async (context) => {
+    if (!gateway.parity)
+      return context.json({ error: "Remote browser is unavailable." }, 503);
+    try {
+      return context.json(
+        await gateway.parity.remoteSession(context.req.param("botId")),
+      );
+    } catch (error) {
+      return context.json(errorBody(error), statusFor(error));
+    }
+  });
+
+  /** G10: a drawn region in the visual editor becomes a click or a type. */
+  routes.post("/:botId/visual-edit", (context) =>
+    act(context, async (botId, actor, body) => {
+      if (!gateway.parity)
+        return { error: "The visual editor is unavailable." };
+      const intent = parseVisualEditIntent(body);
+      if (!intent) return { error: "A drawn region is required." };
+      return gateway.parity.visualEdit(botId, intent, actor);
     }),
   );
 

@@ -16,7 +16,11 @@ import {
   MAX_ATTACHMENTS_PER_MESSAGE,
   MAX_FILE_BYTES,
   MAX_IMAGE_BYTES,
+  MAX_VIDEO_INLINE_BYTES,
+  MAX_VIDEO_SIGNED_BYTES,
+  MAX_VIDEOS_PER_MESSAGE,
   namesNoFormat,
+  videoUploadTier,
 } from "../../../shared/attachments";
 import type { AppVariables } from "../auth/guards";
 import type { Database } from "../db/client";
@@ -462,6 +466,8 @@ type UploadAttempt = {
   mimeType: string | null;
   sizeBytes: number | null;
   waiting: number;
+  /** G33: how many of `waiting` are videos, compared against MAX_VIDEOS_PER_MESSAGE. */
+  videos: number;
   /**
    * Every unsent row this person holds, in every channel and every group — the number
    * {@link MAX_STAGED_ATTACHMENTS_PER_UPLOADER} is compared against.
@@ -729,6 +735,19 @@ function describeType(mimeType: string): string {
 export function createChannelAttachmentRoutes(
   database: Database,
   requireUser: MiddlewareHandler<{ Variables: AppVariables }>,
+  /**
+   * G19: the email-ingestion hook. When an upload arrives as an email attachment the
+   * form may name a destination Space (`spaceId`); the hook adopts a PDF into that Space
+   * and indexes it. Absent leaves uploads exactly as they were.
+   */
+  ingestEmailAttachment?: (input: {
+    ownerUserId: string;
+    attachmentId: string;
+    name: string;
+    mimeType: string;
+    bytes: Uint8Array;
+    spaceId?: string | null;
+  }) => Promise<unknown>,
 ): Hono<{ Variables: AppVariables }> {
   const routes = new Hono<{ Variables: AppVariables }>();
 
@@ -821,6 +840,15 @@ export function createChannelAttachmentRoutes(
       return context.json({ error }, 415);
     }
 
+    if (kind === "unsupported-video") {
+      return context.json(
+        {
+          error: `'${name}' is a ${mimeType} video, which this app cannot read. Use MP4, WebM, QuickTime, MKV or AVI.`,
+        },
+        415,
+      );
+    }
+
     if (kind === "unsupported") {
       return context.json(
         {
@@ -839,6 +867,40 @@ export function createChannelAttachmentRoutes(
         },
         413,
       );
+    }
+
+    /*
+     * G33 video caps: 36 MB inline (multipart) or 15 MB signed-URL tier. A video up to the signed
+     * tier goes inline; between the tiers it is refused here with the signed-URL route named (the
+     * direct-to-storage door is `POST /api/channels/:channelId/attachments/signed-url`, which this
+     * inline route answers for when a deployment does not expose one); past 36 MB it is too large
+     * for either door. Counted separately from images/files: at most five videos per message.
+     */
+    if (kind === "video") {
+      const tier = videoUploadTier(bytes.byteLength);
+      if (tier === "signed") {
+        return context.json(
+          {
+            error: `'${name}' is larger than the ${megabytes(
+              MAX_VIDEO_SIGNED_BYTES,
+            )} limit for an inline video. Use the signed-URL upload for videos up to ${megabytes(
+              MAX_VIDEO_INLINE_BYTES,
+            )}.`,
+            uploadTier: "signed",
+          },
+          413,
+        );
+      }
+      if (tier === "too-large") {
+        return context.json(
+          {
+            error: `'${name}' is larger than the ${megabytes(
+              MAX_VIDEO_INLINE_BYTES,
+            )} limit for videos.`,
+          },
+          413,
+        );
+      }
     }
 
     if (kind === "text" && bytes.byteLength > MAX_FILE_BYTES) {
@@ -943,7 +1005,8 @@ export function createChannelAttachmentRoutes(
             and channels.deleted_at is null
         ),
         staged as (
-          select count(*)::int as waiting
+          select count(*)::int as waiting,
+            count(*) filter (where attachments.mime_type like 'video/%')::int as videos
           from attachments
           where attachments.channel_id = ${channelId}::text
             and attachments.uploaded_by = ${actor.id}::text
@@ -969,6 +1032,10 @@ export function createChannelAttachmentRoutes(
           from membership, staged, held
           where staged.waiting < ${MAX_ATTACHMENTS_PER_MESSAGE}::integer
             and held.waiting < ${MAX_STAGED_ATTACHMENTS_PER_UPLOADER}::integer
+            and (
+              ${kind}::text <> 'video'
+              or staged.videos < ${MAX_VIDEOS_PER_MESSAGE}::integer
+            )
           returning id, name, mime_type, size_bytes
         )
         select
@@ -977,6 +1044,7 @@ export function createChannelAttachmentRoutes(
           written.mime_type as "mimeType",
           written.size_bytes as "sizeBytes",
           staged.waiting as "waiting",
+          staged.videos as "videos",
           held.waiting as "held",
           exists (select 1 from membership) as "isMember"
         from staged
@@ -1009,6 +1077,9 @@ export function createChannelAttachmentRoutes(
         if (!attempt.isMember) return { forbidden: true } as const;
         if (attempt.waiting >= MAX_ATTACHMENTS_PER_MESSAGE) {
           return { staged: attempt.waiting };
+        }
+        if (kind === "video" && attempt.videos >= MAX_VIDEOS_PER_MESSAGE) {
+          return { videos: attempt.videos };
         }
         return { held: attempt.held };
       })
@@ -1079,6 +1150,15 @@ export function createChannelAttachmentRoutes(
       );
     }
 
+    if ("videos" in outcome) {
+      return context.json(
+        {
+          error: `You can attach ${MAX_VIDEOS_PER_MESSAGE} videos to a message, and ${outcome.videos} are already waiting to send.`,
+        },
+        409,
+      );
+    }
+
     /*
      * THE BACKSTOP'S REFUSAL, AND IT DELIBERATELY DOES NOT SOUND LIKE THE CAP'S.
      *
@@ -1113,6 +1193,26 @@ export function createChannelAttachmentRoutes(
         },
         409,
       );
+    }
+
+    // G19: an email attachment that names a destination Space is adopted there as a
+    // Space PDF (and indexed). Best-effort: the attachment itself is already stored, so
+    // a PDF the person cannot fill is reported through the hook's own log rather than
+    // failing the upload.
+    const ingestSpace = formData.get("spaceId");
+    if (
+      ingestEmailAttachment &&
+      typeof ingestSpace === "string" &&
+      ingestSpace.trim()
+    ) {
+      await ingestEmailAttachment({
+        ownerUserId: actor.id,
+        attachmentId: outcome.inserted.id,
+        name: outcome.inserted.name,
+        mimeType: outcome.inserted.mimeType,
+        bytes,
+        spaceId: ingestSpace.trim(),
+      }).catch(() => undefined);
     }
 
     return context.json(outcome.inserted, 201);
@@ -1287,7 +1387,7 @@ function attachmentHeaders(
     // what would let script-carrying content (the SVG case refused at upload) run if it ever
     // reached this endpoint another way.
     "Content-Disposition":
-      kind === "image"
+      kind === "image" || kind === "video"
         ? "inline"
         : `attachment; ${contentDispositionFilename(row.name)}`,
     // What may be reused, and on what terms: see {@link ATTACHMENT_CACHE_CONTROL}. The short of

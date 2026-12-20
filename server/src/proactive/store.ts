@@ -174,7 +174,13 @@ export function createProactiveStore(database: Database) {
     async addSuggestion(
       input: Omit<
         ProactiveSuggestion,
-        "id" | "status" | "deliveredAt" | "resolvedAt" | "createdAt"
+        | "id"
+        | "status"
+        | "snoozeCount"
+        | "snoozedUntil"
+        | "deliveredAt"
+        | "resolvedAt"
+        | "createdAt"
       >,
     ): Promise<ProactiveSuggestion> {
       const [row] = await database
@@ -271,10 +277,19 @@ export function createProactiveStore(database: Database) {
         .limit(100);
       return rows.map((row) => row.at);
     },
+    /** How many pushes one suggestion has already received (G29 per-version cap). */
+    async nudgeCount(suggestionId: string): Promise<number> {
+      const [row] = await database
+        .select({ count: sql<number>`count(*)::int` })
+        .from(proactiveNudges)
+        .where(eq(proactiveNudges.suggestionId, suggestionId));
+      return row?.count ?? 0;
+    },
     /**
-     * Record one nudge. The unique index on the suggestion makes a redelivery count once: an
-     * `ON CONFLICT DO NOTHING` insert is silently idempotent, which is the property the cap
-     * arithmetic rests on.
+     * Record one nudge. The unique index on (suggestion, version) makes a redelivery count once:
+     * an `ON CONFLICT DO NOTHING` insert is silently idempotent, which is the property the cap
+     * arithmetic rests on. The version is read off the suggestion's own snooze count, so a snooze
+     * opens exactly one new push slot.
      */
     async recordNudge(input: {
       ownerUserId: string;
@@ -282,6 +297,11 @@ export function createProactiveStore(database: Database) {
       suggestionId: string;
       at: Date;
     }): Promise<void> {
+      const [suggestion] = await database
+        .select({ snoozeCount: proactiveSuggestions.snoozeCount })
+        .from(proactiveSuggestions)
+        .where(eq(proactiveSuggestions.id, input.suggestionId))
+        .limit(1);
       await database
         .insert(proactiveNudges)
         .values({
@@ -289,9 +309,39 @@ export function createProactiveStore(database: Database) {
           ownerUserId: input.ownerUserId,
           agentId: input.agentId,
           suggestionId: input.suggestionId,
+          version: 1 + (suggestion?.snoozeCount ?? 0),
           createdAt: input.at,
         })
         .onConflictDoNothing();
+    },
+    /**
+     * Put a suggestion off until `until`, as the owner asked. Only an open suggestion can be
+     * snoozed; the version is the snooze count, which the per-version cap reads.
+     */
+    async snoozeSuggestion(
+      owner: string,
+      id: string,
+      until: Date,
+    ): Promise<ProactiveSuggestion> {
+      const [row] = await database
+        .update(proactiveSuggestions)
+        .set({
+          snoozedUntil: until,
+          snoozeCount: sql`${proactiveSuggestions.snoozeCount} + 1`,
+        })
+        .where(
+          and(
+            eq(proactiveSuggestions.ownerUserId, owner),
+            eq(proactiveSuggestions.id, id),
+            eq(proactiveSuggestions.status, "open"),
+          ),
+        )
+        .returning();
+      if (!row)
+        throw new ProactiveRefusedError(
+          "This suggestion was already started or dismissed.",
+        );
+      return row;
     },
   };
 }

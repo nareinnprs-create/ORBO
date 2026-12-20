@@ -91,6 +91,10 @@ export const proactiveSuggestions = pgTable(
     sourceRef: text("source_ref"),
     sourceLink: text("source_link"),
     status: text("status").$type<SuggestionStatus>().notNull().default("open"),
+    /** How many times the owner put this suggestion off; the push cap reads it. */
+    snoozeCount: integer("snooze_count").notNull().default(0),
+    /** No push for this suggestion before this moment (G29 snooze). */
+    snoozedUntil: timestamp("snoozed_until", { withTimezone: true }),
     deliveredAt: timestamp("delivered_at", { withTimezone: true }),
     resolvedAt: timestamp("resolved_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true })
@@ -133,14 +137,24 @@ export const proactiveNudges = pgTable(
     suggestionId: text("suggestion_id")
       .notNull()
       .references(() => proactiveSuggestions.id, { onDelete: "cascade" }),
+    /**
+     * Which push of this suggestion this row is: 1 for the first nudge, 2 for the first re-nudge
+     * after a snooze. The per-version cap counts rows at or below the current version, so raising
+     * the version once grants exactly one more push and never unbounded pushes.
+     */
+    version: integer("version").notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
   },
   (table) => [
-    // One nudge per suggestion: a redelivery or a racing sweep counts once.
-    uniqueIndex("proactive_nudges_suggestion_idx").on(table.suggestionId),
+    // One nudge per (suggestion, version): a redelivery or a racing sweep counts once.
+    uniqueIndex("proactive_nudges_suggestion_version_idx").on(
+      table.suggestionId,
+      table.version,
+    ),
     // The cooldown query reads one person's newest nudge and today's count off this index.
     index("proactive_nudges_owner_idx").on(table.ownerUserId, table.createdAt),
+    check("proactive_nudges_version_check", sql`${table.version} >= 1`),
   ],
 );

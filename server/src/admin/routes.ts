@@ -28,6 +28,12 @@ import {
 } from "./capabilities";
 import { ACTION_RECORD_RETENTION_DAYS, enterpriseControls } from "./controls";
 import { DsrError, erasePersonData, exportPersonData } from "./dsr";
+import {
+  createEnterpriseSettingsRoutes,
+  type EnterpriseRoutesDeps,
+  teamFeaturesRefusal,
+} from "./enterprise-routes";
+import type { EnterpriseSettingsStore } from "./enterprise-store";
 import type { GovernanceStore } from "./governance-store";
 import { parseAllowedEmails } from "./join";
 import type { EnterpriseSettings } from "./settings-store";
@@ -192,6 +198,8 @@ function providerSummary(row: typeof ssoProviders.$inferSelect) {
 export function createEnterpriseAdminRoutes(
   requireUser: MiddlewareHandler<{ Variables: AppVariables }>,
   governanceStore?: GovernanceStore,
+  enterpriseSettings?: EnterpriseSettingsStore,
+  enterpriseExtras?: Omit<EnterpriseRoutesDeps, "settings" | "governance">,
 ) {
   const routes = new Hono<{ Variables: AppVariables }>();
   routes.use("*", requireUser);
@@ -313,6 +321,15 @@ export function createEnterpriseAdminRoutes(
     }
     if (input.scopeKind === "group" && !input.scopeId) {
       return context.json({ error: "Name the group." }, 400);
+    }
+    // G38: team Bots is an enterprise/team feature; refuse turning it on while features are off.
+    if (
+      input.capability === "teamBots" &&
+      input.allowed === true &&
+      enterpriseSettings
+    ) {
+      const refusal = teamFeaturesRefusal(await enterpriseSettings.orgPolicy());
+      if (refusal) return context.json({ error: refusal }, 409);
     }
     await controls.store.setCapability(input, context.var.actor.email);
     await controls.refresh();
@@ -796,6 +813,22 @@ export function createEnterpriseAdminRoutes(
     const recorded = await governanceStore.recordUsage(parsed.data);
     return context.json({ recorded });
   });
+
+  // G37/G38: seats, spend caps, trials, org controls and service accounts, on the same admin guard.
+  if (enterpriseSettings && governanceStore) {
+    const auditStore =
+      enterpriseExtras?.auditStore ?? enterpriseControls()?.deps.auditStore;
+    const extras = createEnterpriseSettingsRoutes(
+      {
+        ...enterpriseExtras,
+        settings: enterpriseSettings,
+        governance: governanceStore,
+        ...(auditStore ? { auditStore } : {}),
+      },
+      requireUser,
+    );
+    routes.route("/", extras);
+  }
 
   return routes;
 }

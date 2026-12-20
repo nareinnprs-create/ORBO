@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, isNull, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { type ApprovalGate, currentApprovalContext } from "../approvals/types";
 import {
   type AuditInitiator,
@@ -35,6 +35,7 @@ import {
   // Aliased: `credentials` is already the injected vault interface in this module, and the table and
   // the interface are two different things to reach for.
   credentials as credentialRows,
+  mcpOauthAttempts,
   mcpServers,
   mcpTools,
   mcpUserCredentials,
@@ -75,7 +76,12 @@ import {
   VERSION_ARG,
 } from "./composio";
 import { inspectToolArguments } from "./content-governance";
-import { type ListedTool, McpServerError } from "./mcp";
+import {
+  type ListedTool,
+  type McpRetryPolicy,
+  McpServerError,
+  retryPolicy,
+} from "./mcp";
 import { registerDynamicClient } from "./oauth";
 import { shareTargetOf } from "./share-target";
 import {
@@ -219,6 +225,12 @@ export type ServerRecord = {
    * connected would tell the page something that changes nothing a call does.
    */
   sharedVendorConnected: boolean;
+  /** Per-server custom instructions for Bots holding its tools (G24). Empty when unset. */
+  customInstructions: string;
+  /** Per-server retry/timeout policy (G24). Null uses the shipped defaults. */
+  retryPolicy: McpRetryPolicy | null;
+  /** The catalogue's shipped governance note, when the entry has one. */
+  catalogueInstructions: string | null;
   tools: ToolRecord[];
   /**
    * Grants on tools this server no longer advertises.
@@ -3998,6 +4010,8 @@ export function createPluginStore(options: PluginStoreOptions) {
         listed = await transport.listTools({
           url: effectiveUrl(row, entry),
           token,
+          // Per-server retry/timeout policy (G24); ignored by transports that have no retry loop.
+          ...(row.retryPolicy ? { retry: retryPolicy(row.retryPolicy) } : {}),
         });
       } catch (error) {
         /*
@@ -4426,6 +4440,9 @@ export function createPluginStore(options: PluginStoreOptions) {
             toolkit !== null &&
             brokeredApps.get(row.url)?.accountMode === "shared" &&
             deploymentHeld.has(toolkit),
+          customInstructions: row.customInstructions,
+          retryPolicy: row.retryPolicy ? retryPolicy(row.retryPolicy) : null,
+          catalogueInstructions: entry?.instructions ?? null,
           tools: tools
             .filter((tool) => tool.serverId === row.id)
             .map((tool) => {
@@ -5126,6 +5143,187 @@ export function createPluginStore(options: PluginStoreOptions) {
           tool: input.toolName,
         },
       });
+    },
+
+    /**
+     * A read-only reachability probe for one server (G24). Lists its tools under its own retry
+     * policy and reports whether a failure looks like a missing/expired credential; changes no
+     * stored state. A transport without a probe (REST adapters, broker) answers `ok: true` with the
+     * stored tool count — there is nothing to dial.
+     */
+    async probeServer(serverId: string): Promise<{
+      ok: boolean;
+      tools: number;
+      needsAuth: boolean;
+      error?: string;
+    }> {
+      const { row, entry, access } = await requireServer(serverId);
+      const transport = transportFor(access.transport);
+      if (!transport.probe) {
+        const [rowCount] = await database
+          .select({ count: sql<number>`count(*)::int` })
+          .from(mcpTools)
+          .where(eq(mcpTools.serverId, serverId));
+        return { ok: true, tools: rowCount?.count ?? 0, needsAuth: false };
+      }
+      const token = transport.listNeedsCredential
+        ? (await connectionTokenFor(row, entry, "", access)).token
+        : undefined;
+      return transport.probe({
+        url: effectiveUrl(row, entry),
+        token,
+        ...(row.retryPolicy ? { retry: retryPolicy(row.retryPolicy) } : {}),
+      });
+    },
+
+    /**
+     * Per-server custom instructions and retry/timeout policy (G24). Administrator-only.
+     *
+     * `customInstructions` is capped at 2 000 characters: it is appended to a Bot's connector
+     * guidance, not a system prompt of its own. A null `retryPolicy` resets to the defaults.
+     */
+    async setServerOptions(input: {
+      serverId: string;
+      customInstructions?: string;
+      retryPolicy?: unknown;
+      by: string;
+    }): Promise<void> {
+      const [row] = await database
+        .select({ id: mcpServers.id })
+        .from(mcpServers)
+        .where(eq(mcpServers.id, input.serverId))
+        .limit(1);
+      if (!row) throw new CatalogueEntryUnknownError(input.serverId);
+      const patch: {
+        customInstructions?: string;
+        retryPolicy?: Record<string, unknown> | null;
+        updatedAt: Date;
+      } = { updatedAt: new Date() };
+      if (input.customInstructions !== undefined) {
+        const trimmed = input.customInstructions.trim();
+        if (trimmed.length > 2_000) {
+          throw new CustomServerRefusedError(
+            "Custom instructions for a server are limited to 2,000 characters.",
+          );
+        }
+        patch.customInstructions = trimmed;
+      }
+      if (input.retryPolicy !== undefined) {
+        if (input.retryPolicy === null) {
+          patch.retryPolicy = null;
+        } else if (
+          typeof input.retryPolicy === "object" &&
+          !Array.isArray(input.retryPolicy)
+        ) {
+          const raw = input.retryPolicy as Record<string, unknown>;
+          const clean: Record<string, unknown> = {};
+          for (const field of [
+            "maxRetries",
+            "retryDelayMs",
+            "timeoutMs",
+          ] as const) {
+            if (raw[field] !== undefined) {
+              if (
+                typeof raw[field] !== "number" ||
+                !Number.isFinite(raw[field] as number)
+              ) {
+                throw new CustomServerRefusedError(
+                  "A retry policy takes numeric maxRetries, retryDelayMs and timeoutMs.",
+                );
+              }
+              clean[field] = raw[field];
+            }
+          }
+          patch.retryPolicy = clean;
+        } else {
+          throw new CustomServerRefusedError(
+            "A retry policy is an object of maxRetries, retryDelayMs and timeoutMs, or null.",
+          );
+        }
+      }
+      await database
+        .update(mcpServers)
+        .set(patch)
+        .where(eq(mcpServers.id, input.serverId));
+      await recordAuditEvent(auditStore, {
+        eventType: "configuration.changed",
+        targetType: "mcp_server",
+        targetId: input.serverId,
+        payload: {
+          actor: input.by,
+          change: "server_options",
+          server: input.serverId,
+          ...(patch.customInstructions !== undefined
+            ? { customInstructions: true }
+            : {}),
+          ...(patch.retryPolicy !== undefined ? { retryPolicy: true } : {}),
+        },
+      });
+    },
+
+    /**
+     * One in-flight OAuth attempt (G24). Minted when the person is sent to consent; consumed by
+     * the callback exactly once. Null from `consumeOauthAttempt` means no live attempt: replayed,
+     * expired or forged.
+     */
+    async createOauthAttempt(input: {
+      serverId: string;
+      userId: string;
+      sealedVerifier: string;
+      returnTo: string | null;
+      ttlMs?: number;
+    }): Promise<{ id: string }> {
+      const now = new Date();
+      const ttl = Math.min(
+        24 * 60 * 60 * 1000,
+        Math.max(60_000, input.ttlMs ?? 10 * 60 * 1000),
+      );
+      const id = `oauth_${crypto.randomUUID()}`;
+      await database.insert(mcpOauthAttempts).values({
+        id,
+        serverId: input.serverId,
+        userId: input.userId,
+        sealedVerifier: input.sealedVerifier,
+        returnTo: input.returnTo,
+        expiresAt: new Date(now.getTime() + ttl),
+        consumedAt: null,
+        createdAt: now,
+      });
+      return { id };
+    },
+
+    async consumeOauthAttempt(input: {
+      serverId: string;
+      userId: string;
+      sealedVerifier: string;
+    }): Promise<{ id: string; returnTo: string | null } | null> {
+      const now = new Date();
+      const [row] = await database
+        .select()
+        .from(mcpOauthAttempts)
+        .where(
+          and(
+            eq(mcpOauthAttempts.serverId, input.serverId),
+            eq(mcpOauthAttempts.userId, input.userId),
+            eq(mcpOauthAttempts.sealedVerifier, input.sealedVerifier),
+            isNull(mcpOauthAttempts.consumedAt),
+          ),
+        )
+        .orderBy(desc(mcpOauthAttempts.createdAt))
+        .limit(1);
+      if (!row || row.expiresAt.getTime() < now.getTime()) return null;
+      const [consumed] = await database
+        .update(mcpOauthAttempts)
+        .set({ consumedAt: now })
+        .where(
+          and(
+            eq(mcpOauthAttempts.id, row.id),
+            isNull(mcpOauthAttempts.consumedAt),
+          ),
+        )
+        .returning({ id: mcpOauthAttempts.id });
+      if (!consumed) return null;
+      return { id: row.id, returnTo: row.returnTo };
     },
 
     /** Everything one Bot may use. The runtime asks this and offers exactly what comes back. */
@@ -8247,6 +8445,8 @@ export function createPluginStore(options: PluginStoreOptions) {
             token,
             actorId: vendorUserId ?? input.credentialActorId ?? input.actorId,
             botId: input.botId,
+            // Per-server retry/timeout policy (G24); ignored by transports that have no retry loop.
+            ...(row.retryPolicy ? { retry: retryPolicy(row.retryPolicy) } : {}),
           },
           toolName,
           vendorArgs,

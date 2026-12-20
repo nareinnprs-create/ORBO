@@ -17,6 +17,7 @@ import {
   ProviderPicker,
   recordedModel,
 } from "./ProviderPicker";
+import { starterPromptsForRole } from "./starter-prompts";
 import {
   harnessChoiceEvent,
   modelChoiceEvent,
@@ -905,6 +906,9 @@ export function App() {
       <main>
         <Ask
           suggestion={SUGGESTED_QUESTION}
+          starters={starterPromptsForRole(
+            (alreadyHeld.saved as { role?: string | null } | undefined)?.role,
+          )}
           onAsk={(question) =>
             invoke<string>("ask_the_bot", { root, question })
           }

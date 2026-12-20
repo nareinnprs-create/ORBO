@@ -42,6 +42,7 @@ import { browserRuntimeFromEnv } from "./browser-runtime";
 import { egressFor, egressLabel } from "./egress";
 import { numberFromEnv, settleWithin } from "./env";
 import { chooseLivePage } from "./live-page";
+import { PASSKEY_SHIM } from "./passkey";
 import { botIdsIn } from "./profile-listing";
 import {
   type SessionCookieKeeper,
@@ -275,7 +276,19 @@ const IDLE_SWEEP_MS = 60_000;
  */
 export type BrowserClosed = (botId: string) => void | Promise<void>;
 
-export function createProfiles(root: string, onClosed: BrowserClosed) {
+export type ProfilesOptions = {
+  /** G9: Bots whose browser is never evicted by the cap or the idle sweep. */
+  forever?: (botId: string) => boolean;
+  /** G9: a persistent box's Chromium partition root, kept apart from the ordinary profiles. */
+  partitionRoot?: string;
+};
+
+export function createProfiles(
+  root: string,
+  onClosed: BrowserClosed,
+  options: ProfilesOptions = {},
+) {
+  const forever = options.forever ?? (() => false);
   type LiveBrowser = {
     context: BrowserContext;
     page: Page;
@@ -330,7 +343,10 @@ export function createProfiles(root: string, onClosed: BrowserClosed) {
   // Checked before it is joined. `join(root, botId)` normalizes `..` away, so a Bot id of
   // `../workspace` used to resolve outside the root and `reset` would delete whatever was there.
   const directoryFor = (botId: string): string =>
-    profileDirectoryFor(root, botId);
+    profileDirectoryFor(
+      forever(botId) && options.partitionRoot ? options.partitionRoot : root,
+      botId,
+    );
 
   /**
    * Close one Bot's browser and forget it.
@@ -366,7 +382,8 @@ export function createProfiles(root: string, onClosed: BrowserClosed) {
    * rather than before, so the Bot that just asked is never the one closed.
    */
   const enforceCap = async (): Promise<void> => {
-    for (const botId of chooseEvictions(live.entries(), MAX_LIVE_BROWSERS)) {
+    const candidates = [...live.entries()].filter(([botId]) => !forever(botId));
+    for (const botId of chooseEvictions(candidates, MAX_LIVE_BROWSERS)) {
       await evict(botId, "the cap on running browsers was reached");
     }
   };
@@ -378,11 +395,8 @@ export function createProfiles(root: string, onClosed: BrowserClosed) {
    * still resident and doing nothing for anybody.
    */
   const sweepIdle = async (): Promise<void> => {
-    for (const botId of chooseIdle(
-      live.entries(),
-      IDLE_TIMEOUT_MS,
-      Date.now(),
-    )) {
+    const candidates = [...live.entries()].filter(([botId]) => !forever(botId));
+    for (const botId of chooseIdle(candidates, IDLE_TIMEOUT_MS, Date.now())) {
       await evict(botId, "it had been idle");
     }
   };
@@ -498,6 +512,10 @@ export function createProfiles(root: string, onClosed: BrowserClosed) {
           handleSIGHUP: false,
           ...(proxy ? { proxy } : {}),
         });
+        // G9: the passkey proxy shim, installed before any page script runs.
+        await context
+          .addInitScript({ content: PASSKEY_SHIM })
+          .catch(() => undefined);
         /*
          * Session cookies back before anything navigates, so the first request a site sees from this
          * launch is already signed in. Not for a native Chrome: its cookies are protected by the OS

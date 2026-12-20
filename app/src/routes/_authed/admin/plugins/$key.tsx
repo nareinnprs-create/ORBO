@@ -48,9 +48,11 @@ import {
   connectAccountMutationOptions,
   grantPlugin,
   invalidatePlugins,
+  probePluginServerMutationOptions,
   refreshPluginServerMutationOptions,
   registerOAuthClientMutationOptions,
   removePluginServerMutationOptions,
+  setPluginServerOptionsMutationOptions,
 } from "@/lib/plugins/mutations";
 import {
   type CatalogueItem,
@@ -275,6 +277,11 @@ function RouteComponent() {
     done: number;
     total: number;
   } | null>(null);
+  // G24: the per-server instruction/policy drafts, and the last probe's sentence.
+  const [instructionsDraft, setInstructionsDraft] = useState<string | null>(
+    null,
+  );
+  const [probeResult, setProbeResult] = useState<string | null>(null);
 
   /* Every write reports into one banner rather than each growing its own handler. */
   const report = { onError: (thrown: Error) => setError(thrown.message) };
@@ -293,6 +300,24 @@ function RouteComponent() {
   const remove = useMutation({
     ...removePluginServerMutationOptions(queryClient),
     ...report,
+  });
+  // G24: per-server custom instructions and retry/timeout policy, plus a reachability probe.
+  const saveOptions = useMutation({
+    ...setPluginServerOptionsMutationOptions(queryClient),
+    ...report,
+  });
+  const probe = useMutation({
+    ...probePluginServerMutationOptions(),
+    ...report,
+    onSuccess: (result) => {
+      setProbeResult(
+        result.ok
+          ? `Reachable: ${result.tools} ${result.tools === 1 ? "tool" : "tools"} listed.`
+          : result.needsAuth
+            ? `Needs authentication: ${result.error ?? "the server refused the credential"}.`
+            : `Unreachable: ${result.error ?? "the server did not answer"}.`,
+      );
+    },
   });
   const connectSelf = useMutation({
     // Back to this page afterwards, not to the personal settings screen.
@@ -1142,6 +1167,99 @@ function RouteComponent() {
        * listed by the vendor, there is no page to open for one, and putting them in the same list
        * would make the count above it wrong.
        */}
+      {entry?.instructions ? (
+        <PageSection
+          description="Governance guidance shipped with this connector. Every Bot holding its tools is told it; custom instructions below are appended after it."
+          title="Governance"
+        >
+          <p className="rounded-lg border border-border bg-card px-3 py-2 text-sm">
+            {entry.instructions}
+          </p>
+        </PageSection>
+      ) : null}
+
+      {server ? (
+        <PageSection
+          description="Instructions a Bot holding this server's tools is told (catalogue note plus yours), and how patiently this deployment retries a failing call."
+          title="Behaviour"
+        >
+          <PageRows>
+            <Item size="sm">
+              <ItemContent>
+                <ItemTitle>Custom instructions</ItemTitle>
+                <ItemDescription>
+                  Appended to the connector guidance for Bots holding its tools.
+                </ItemDescription>
+              </ItemContent>
+              <ItemActions>
+                <span className="text-muted-foreground text-xs">
+                  {server.customInstructions ? "Set" : "None"}
+                </span>
+              </ItemActions>
+            </Item>
+            <Separator />
+            <Item size="sm">
+              <ItemContent>
+                <ItemTitle>Retry policy</ItemTitle>
+                <ItemDescription>
+                  {server.retryPolicy
+                    ? `${server.retryPolicy.maxRetries} retry(ies), ${server.retryPolicy.retryDelayMs} ms backoff, ${Math.round(server.retryPolicy.timeoutMs / 1000)} s timeout.`
+                    : "Default: 1 retry, 2 s backoff, 60 s timeout."}
+                </ItemDescription>
+              </ItemContent>
+            </Item>
+          </PageRows>
+          <div className="mt-3 flex flex-col gap-2">
+            <label
+              className="font-medium text-sm"
+              htmlFor="server-instructions"
+            >
+              Custom instructions
+            </label>
+            <textarea
+              className="min-h-20 rounded-lg border border-border bg-card px-3 py-2 text-sm"
+              id="server-instructions"
+              maxLength={2000}
+              onChange={(event) => setInstructionsDraft(event.target.value)}
+              placeholder="e.g. Always scope searches to the Finance folder."
+              value={instructionsDraft ?? server.customInstructions ?? ""}
+            />
+            <div className="flex flex-wrap gap-2">
+              <Button
+                disabled={saveOptions.isPending}
+                onClick={() =>
+                  saveOptions.mutate({
+                    serverId: key,
+                    customInstructions: instructionsDraft ?? "",
+                  })
+                }
+                size="sm"
+                type="button"
+              >
+                Save instructions
+              </Button>
+              <Button
+                disabled={probe.isPending}
+                onClick={() => {
+                  setProbeResult(null);
+                  probe.mutate(key);
+                }}
+                size="sm"
+                type="button"
+                variant="outline"
+              >
+                {probe.isPending ? "Probing…" : "Probe"}
+              </Button>
+            </div>
+            {probeResult ? (
+              <p className="text-muted-foreground text-sm" role="status">
+                {probeResult}
+              </p>
+            ) : null}
+          </div>
+        </PageSection>
+      ) : null}
+
       {server && server.withdrawn.length > 0 ? (
         <PageSection
           description="This vendor no longer lists these, so no Bot is told about them and no model can call one. The grant is still recorded, and the tool would be offered again if the vendor started listing it. Revoke from the Bot's own page if that is not what you want."

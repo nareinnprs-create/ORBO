@@ -18,6 +18,11 @@
  * The refs are opaque to the caller precisely so that the server holds the mapping.
  */
 
+import {
+  type RemoteBrowserSession,
+  regionCentre,
+  type VisualEditIntent,
+} from "../../../agent-orbo-computer/src/remote";
 import { type ApprovalGate, currentApprovalContext } from "../approvals/types";
 import {
   type AuditInitiator,
@@ -48,6 +53,7 @@ export {
 } from "./client";
 
 import type { PageFrameStore } from "./page-frames";
+import type { ComputerParityState, ComputerParityStore } from "./parity";
 import {
   type ActionPolicy,
   evaluateActionPolicy,
@@ -139,6 +145,14 @@ export type ComputerGatewayOptions = {
    * this deployment makes in as many words.
    */
   pageFrames?: PageFrameStore;
+  /**
+   * G9-G11: where the parity controls are read and pushed. Absent leaves `parity` off the gateway,
+   * and the routes say so. `persist` is the durable copy (see parity-store.ts).
+   */
+  parity?: {
+    store: ComputerParityStore;
+    persist?: (botId: string, state: ComputerParityState) => Promise<void>;
+  };
 };
 
 export interface ComputerGateway {
@@ -267,7 +281,29 @@ export interface ComputerGateway {
   ): Promise<{ cleared: boolean }>;
   /** Move a computer onto the current image, keeping its files and sign-ins. */
   updateComputer(botId: string, actor: ActionActor): Promise<ComputerUpdate>;
+  /**
+   * G9/G10/G11: per-Bot parity controls. Absent on a gateway built without parity wiring, in which
+   * case the routes answer that the control is unavailable rather than pretending it took effect.
+   */
+  parity?: ComputerParityControl;
 }
+
+export type ComputerParityControl = {
+  get(botId: string): ComputerParityState;
+  /** Save and push the change to the computer. Throws when the push fails. */
+  set(
+    botId: string,
+    patch: Partial<ComputerParityState>,
+  ): Promise<ComputerParityState>;
+  /** G10: the hosted browser session for the live view surface. */
+  remoteSession(botId: string): Promise<RemoteBrowserSession>;
+  /** G10: the visual editor's drawn region, through the gateway as human input. */
+  visualEdit(
+    botId: string,
+    intent: VisualEditIntent,
+    actor: ActionActor,
+  ): Promise<HumanInputResult>;
+};
 
 export function createComputerGateway(
   options: ComputerGatewayOptions,
@@ -293,6 +329,24 @@ export function createComputerGateway(
    */
   const snapshots = options.snapshots ?? createInMemorySnapshotStore();
   const pageFrames = options.pageFrames;
+  const parity = options.parity;
+
+  /**
+   * A person's own mouse and keyboard during a takeover. The kind is checked here as well as at
+   * the route because it becomes a path segment on the computer.
+   */
+  async function humanInput(
+    botId: string,
+    input: HumanInput,
+  ): Promise<HumanInputResult> {
+    const { kind, ...payload } = input;
+    if (!HUMAN_GESTURES.has(kind)) {
+      throw new Error(
+        `A person's input is one of ${[...HUMAN_GESTURES].join(", ")}, not ${JSON.stringify(kind)}.`,
+      );
+    }
+    return post<HumanInputResult>(botId, `/human/${kind}`, payload);
+  }
 
   /**
    * Where this Bot's computer is, checked before anything is sent to it.
@@ -879,6 +933,76 @@ export function createComputerGateway(
       return result;
     },
 
+    ...(parity
+      ? {
+          parity: (() => {
+            const parityStore = parity.store;
+            const setParity = async (
+              botId: string,
+              patch: Partial<ComputerParityState>,
+            ): Promise<ComputerParityState> => {
+              const next = parityStore.set(botId, patch);
+              await parity.persist?.(botId, next);
+              // Pushed to the computer when it is up; a stopped computer receives the state on its
+              // next wake (the server re-reads `get` on the way to any action).
+              const controls = {
+                ...(patch.tunnel !== undefined ? { tunnel: next.tunnel } : {}),
+                ...(patch.forever !== undefined
+                  ? { forever: next.forever }
+                  : {}),
+              };
+              if (Object.keys(controls).length > 0)
+                await provider
+                  .pushParity?.(botId, controls)
+                  .catch(() => undefined);
+              return next;
+            };
+            return {
+              get: (botId) => parityStore.get(botId),
+              set: setParity,
+              async remoteSession(botId) {
+                const session = await get<{
+                  live?: boolean;
+                  running?: boolean;
+                  viewport?: { width: number; height: number };
+                  startedAt?: string | null;
+                  transport?: string;
+                }>(botId, "/remote/session");
+                return {
+                  botId,
+                  live: session.live ?? session.running ?? false,
+                  running: session.running ?? false,
+                  viewport: session.viewport ?? { width: 1280, height: 800 },
+                  startedAt: session.startedAt ?? null,
+                  transport: "screencast",
+                };
+              },
+              async visualEdit(botId, intent, actor) {
+                const centre = regionCentre(intent.region);
+                // The drawn region becomes ordinary human input while the person holds the wheel;
+                // the computer's own `humanMayDrive` gate and the audited takeover still apply.
+                const click = await humanInput(botId, {
+                  kind: "click",
+                  x: centre.x,
+                  y: centre.y,
+                });
+                await writeControlEvent(auditStore, "computer.visual_edit", {
+                  botId,
+                  actor,
+                  reason:
+                    intent.kind === "type"
+                      ? "typed into a drawn region"
+                      : "clicked the centre of a drawn region",
+                });
+                if (intent.kind === "type")
+                  return humanInput(botId, { kind: "type", text: intent.text });
+                return click;
+              },
+            };
+          })(),
+        }
+      : {}),
+
     async resetComputer(botId: string, actor: ActionActor) {
       const result = await provider.reset(botId);
       /*
@@ -961,28 +1085,7 @@ export function createComputerGateway(
       return result;
     },
 
-    async humanInput(
-      botId: string,
-      input: HumanInput,
-    ): Promise<HumanInputResult> {
-      const { kind, ...payload } = input;
-      /*
-       * Checked here as well as at the route, because this is where it becomes a path.
-       *
-       * `kind` is typed as one of four gestures and a type is not a check: the route casts a parsed
-       * body to this shape, so whatever arrived is whatever the caller sent. Interpolated into the
-       * path below, a value like `../exec` reaches a different endpoint of the computer's API
-       * altogether, carrying this deployment's computer token. This method is also the one acting
-       * path that writes no audit row, deliberately, so a call that went somewhere else leaves
-       * nothing behind that would say so.
-       */
-      if (!HUMAN_GESTURES.has(kind)) {
-        throw new Error(
-          `A person's input is one of ${[...HUMAN_GESTURES].join(", ")}, not ${JSON.stringify(kind)}.`,
-        );
-      }
-      return post<HumanInputResult>(botId, `/human/${kind}`, payload);
-    },
+    humanInput,
 
     /**
      * Opening a page, through the gateway so it lands in the audit trail.
@@ -1414,7 +1517,8 @@ async function writeControlEvent(
     | "computer.secret_supplied"
     | "computer.stopped"
     | "computer.reset"
-    | "computer.updated",
+    | "computer.updated"
+    | "computer.visual_edit",
   entry: {
     botId: string;
     actor: ActionActor;

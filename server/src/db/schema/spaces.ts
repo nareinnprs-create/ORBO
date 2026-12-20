@@ -101,15 +101,61 @@ export const spaceArtifacts = pgTable(
     attachmentId: uuid("attachment_id")
       .notNull()
       .references(() => attachments.id, { onDelete: "cascade" }),
+    /**
+     * G19: the channel attachment an email carried this PDF in on, when it arrived by
+     * mail rather than upload. `attachment_id` is the artifact's own copy; this is the
+     * message's original. Set null so deleting the message file keeps the artifact.
+     */
+    sourceAttachmentId: uuid("source_attachment_id").references(
+      () => attachments.id,
+      { onDelete: "set null" },
+    ),
     createdAt: createdAt(),
   },
   (table) => [
     index("space_artifacts_space_idx").on(table.spaceId, table.createdAt),
     index("space_artifacts_owner_idx").on(table.ownerUserId, table.createdAt),
     index("space_artifacts_parent_idx").on(table.parentId),
+    index("space_artifacts_source_attachment_idx").on(table.sourceAttachmentId),
+  ],
+);
+
+/**
+ * G21: one retrieval chunk per space page, space PDF or channel attachment. The
+ * source row stays the truth; this table only holds the searchable text, scoped to
+ * the person who owns it so a retrieval never crosses accounts. `source_id` is the
+ * page id, artifact id or attachment id as text — the three id shapes differ
+ * (text, uuid, uuid), and the scope column says which table to join.
+ */
+export const knowledgeChunks = pgTable(
+  "knowledge_chunks",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    ownerUserId: text("owner_user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    /** "page" | "pdf" | "attachment" */
+    sourceType: text("source_type").notNull(),
+    sourceId: text("source_id").notNull(),
+    /** The space a page or PDF lives in, when one does. Attachments may have none. */
+    spaceId: text("space_id").references(() => spaces.id, {
+      onDelete: "cascade",
+    }),
+    title: text("title").notNull(),
+    text: text("text").notNull(),
+    /** Stable hash of the source's text, so an unchanged source is not re-chunked. */
+    digest: text("digest").notNull(),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (table) => [
+    index("knowledge_chunks_owner_idx").on(table.ownerUserId),
+    index("knowledge_chunks_source_idx").on(table.sourceType, table.sourceId),
+    index("knowledge_chunks_space_idx").on(table.spaceId),
   ],
 );
 
 export type Space = typeof spaces.$inferSelect;
 export type AgentSpace = typeof agentSpaces.$inferSelect;
 export type SpaceArtifact = typeof spaceArtifacts.$inferSelect;
+export type KnowledgeChunk = typeof knowledgeChunks.$inferSelect;

@@ -1,5 +1,6 @@
 import type { Context, MiddlewareHandler } from "hono";
 import { Hono } from "hono";
+import { publicShareRefusal } from "../admin/enterprise-routes";
 import type { AuditEventType, AuditStore } from "../audit";
 import { recordAuditEvent } from "../audit";
 import type { AppVariables } from "../auth/guards";
@@ -296,6 +297,8 @@ export function createAgentRoutes(
    * already reports nothing rather than reach for a store that is not there.
    */
   sharedUse?: SharedUseStore,
+  /** G38: refuse `visibility: "public"` when the organization restricts public sharing. */
+  publicShareAllowed?: () => Promise<boolean>,
 ) {
   /** The dto with the one fact only this closure knows: whether the coworker runs on our own Bot. */
   const dto = (actor: AgentActor, agent: AgentProfile) => ({
@@ -486,6 +489,19 @@ export function createAgentRoutes(
       allowedHosts,
     );
     if (!parsed.ok) return context.json({ error: parsed.error }, 400);
+    // Fail closed: if the policy cannot be read, public sharing is refused.
+    if (
+      parsed.value.visibility === "public" &&
+      publicShareAllowed &&
+      !(await publicShareAllowed().catch(() => false))
+    ) {
+      return context.json(
+        {
+          error: publicShareRefusal({ publicShareRestricted: true }, "public"),
+        },
+        403,
+      );
+    }
 
     try {
       /*
@@ -533,6 +549,19 @@ export function createAgentRoutes(
       allowedHosts,
     );
     if (!parsed.ok) return context.json({ error: parsed.error }, 400);
+    // Fail closed: if the policy cannot be read, public sharing is refused.
+    if (
+      parsed.value.visibility === "public" &&
+      publicShareAllowed &&
+      !(await publicShareAllowed().catch(() => false))
+    ) {
+      return context.json(
+        {
+          error: publicShareRefusal({ publicShareRestricted: true }, "public"),
+        },
+        403,
+      );
+    }
 
     try {
       const agent = await store.update(

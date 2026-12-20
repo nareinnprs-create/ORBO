@@ -16,11 +16,18 @@ import { asProblem, Failure, type Problem } from "./Problem";
  */
 export function Ask({
   suggestion,
+  starters = [],
   onAsk,
   onOpen,
   onBack,
 }: {
   suggestion: string;
+  /**
+   * G41: role-seeded starter sentences, mirroring the web app's `starterPromptsFor`. Clicking one
+   * puts it in the question field; they are offered alongside the suggested proof question, not
+   * instead of it.
+   */
+  starters?: readonly string[];
   onAsk: (question: string) => Promise<string>;
   onOpen: () => void;
   onBack: () => void;
@@ -85,6 +92,27 @@ export function Ask({
           }}
         />
       </div>
+
+      {starters.length > 0 && (
+        <div className="starters" data-testid="ask-starters">
+          <p className="answer-from">Or start with one of these</p>
+          <div className="row">
+            {starters.map((starter) => (
+              <button
+                className="quiet"
+                disabled={asking}
+                key={starter}
+                onClick={() => {
+                  setQuestion(starter);
+                }}
+                type="button"
+              >
+                {starter}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
 
       {failure && <Failure problem={failure} />}
 

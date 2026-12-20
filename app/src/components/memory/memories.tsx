@@ -177,17 +177,27 @@ function MemoryRow({
     enabled?: boolean;
     reviewState?: "confirmed";
   }) => save.mutate({ id: memory.id, input });
+  const repeated =
+    (memory.evidenceCount ?? 1) >= 2
+      ? ` · corrected ${memory.evidenceCount} times`
+      : "";
   const status = !memory.enabled
     ? "Disabled"
-    : memory.formedBy === "bot"
-      ? `Formed by ${botName}${memory.reviewState === "unreviewed" ? " · awaiting review" : ""}`
-      : memory.reviewState === "unreviewed"
-        ? "Imported · awaiting review"
-        : "Reviewed";
+    : memory.formedBy === "mining"
+      ? `Learned from your conversations${repeated}${memory.reviewState === "unreviewed" ? " · awaiting review" : ""}`
+      : memory.formedBy === "bot"
+        ? `Formed by ${botName}${memory.reviewState === "unreviewed" ? " · awaiting review" : ""}`
+        : memory.reviewState === "unreviewed"
+          ? "Imported · awaiting review"
+          : "Reviewed";
   return (
     <Item size="sm">
       <ItemMedia variant="icon">
-        {memory.formedBy === "bot" ? <IconRobot /> : <IconUser />}
+        {memory.formedBy === "bot" || memory.formedBy === "mining" ? (
+          <IconRobot />
+        ) : (
+          <IconUser />
+        )}
       </ItemMedia>
       <ItemContent>
         <ItemTitle className="line-clamp-none whitespace-pre-wrap">
@@ -196,7 +206,7 @@ function MemoryRow({
         <ItemDescription className="line-clamp-none">
           {memory.provenance} · {status}
         </ItemDescription>
-        {memory.formedBy === "bot" && (
+        {(memory.formedBy === "bot" || memory.formedBy === "mining") && (
           <ItemDescription className="line-clamp-none">
             From {memory.sourceApp ?? "a conversation"}
             {memory.observedAt

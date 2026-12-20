@@ -22,6 +22,129 @@ const LIST_TIMEOUT_MS = 15_000;
 const CALL_TIMEOUT_MS = 60_000;
 
 /**
+ * The retry/timeout policy for one MCP server (G24).
+ *
+ * The defaults are deliberately modest: one retry with a 2 s backoff on a transport-level failure
+ * (a network error, a timeout, a 5xx, a dropped session — never a 4xx or a protocol error that says
+ * the server understood and refused), and the shipped call timeout. A deployment can tighten or
+ * widen the policy per server (`mcp_servers.retry_policy`), bounded so a misconfiguration cannot
+ * turn one model tool call into an hour of retries.
+ */
+export type McpRetryPolicy = {
+  /** Retries after the first attempt: 0..3. */
+  maxRetries: number;
+  /** Base delay before the first retry, milliseconds: 0..30_000. Exponential after that. */
+  retryDelayMs: number;
+  /** Per-attempt timeout for a tool call, milliseconds: 1_000..600_000. */
+  timeoutMs: number;
+};
+
+export const DEFAULT_RETRY_POLICY: McpRetryPolicy = Object.freeze({
+  maxRetries: 1,
+  retryDelayMs: 2_000,
+  timeoutMs: CALL_TIMEOUT_MS,
+});
+
+/** Clamp a stored policy to the bounds above; absent or malformed fields fall back to defaults. */
+export function retryPolicy(input: unknown): McpRetryPolicy {
+  const raw =
+    input && typeof input === "object"
+      ? (input as Record<string, unknown>)
+      : {};
+  const int = (value: unknown, min: number, max: number, fallback: number) => {
+    const number =
+      typeof value === "number"
+        ? value
+        : typeof value === "string" && value.trim() !== ""
+          ? Number(value)
+          : Number.NaN;
+    return Number.isFinite(number)
+      ? Math.min(max, Math.max(min, Math.round(number)))
+      : fallback;
+  };
+  return {
+    maxRetries: int(raw.maxRetries, 0, 3, DEFAULT_RETRY_POLICY.maxRetries),
+    retryDelayMs: int(
+      raw.retryDelayMs,
+      0,
+      30_000,
+      DEFAULT_RETRY_POLICY.retryDelayMs,
+    ),
+    timeoutMs: int(
+      raw.timeoutMs,
+      1_000,
+      600_000,
+      DEFAULT_RETRY_POLICY.timeoutMs,
+    ),
+  };
+}
+
+/**
+ * Whether a failure is one a fresh connection might not meet again.
+ *
+ * Transport-shaped: a timeout, a network failure, a 5xx answer, or a dropped session (404 on an
+ * MCP session id). A 400/401/403/404 at the endpoint level is the server understanding and refusing,
+ * and a JSON-RPC error is the tool itself failing: retrying either spends the person's time to get
+ * the same sentence back.
+ */
+export function retryableMcpFailure(error: unknown): boolean {
+  const status =
+    typeof error === "object" && error !== null && "code" in error
+      ? (error as { code?: unknown }).code
+      : undefined;
+  if (typeof status === "number") return status >= 500;
+  const name = error instanceof Error ? error.name : "";
+  if (name === "AbortError" || name === "TimeoutError") return true;
+  const message = error instanceof Error ? error.message : String(error);
+  // The SDK's streamable transport prefixes HTTP failures with `Error POSTing to endpoint (HTTP N)`.
+  const http = /\(HTTP (\d{3})\)/.exec(message);
+  if (http) return Number(http[1]) >= 500;
+  // A JSON-RPC error object means the server answered; that is not a transport fault.
+  if (/JSON-RPC error|McpError/i.test(message)) return false;
+  return /fetch failed|network|ECONNRESET|ECONNREFUSED|ETIMEDOUT|socket|terminated|session/i.test(
+    message,
+  );
+}
+
+/** Whether a failure says the credential is missing, expired or refused — an auth prompt, not a bug. */
+export function authRequiredMcpFailure(error: unknown): boolean {
+  const status =
+    typeof error === "object" && error !== null && "code" in error
+      ? (error as { code?: unknown }).code
+      : undefined;
+  if (status === 401) return true;
+  const message = error instanceof Error ? error.message : String(error);
+  // The SDK prefixes HTTP failures with `Error POSTing to endpoint (HTTP N)`. A 403 is a scope or
+  // permission refusal, not a missing credential, so it is not an auth prompt.
+  return (
+    /\(HTTP 401\)/.test(message) ||
+    /unauthori[sz]ed|invalid_token|invalid_grant|token (?:expired|revoked)/i.test(
+      message,
+    )
+  );
+}
+
+/** Sleep that respects an abort signal, so a cancelled run does not wait out a backoff. */
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason ?? new Error("aborted"));
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal?.reason ?? new Error("aborted"));
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+/**
  * The most result text a call may return.
  *
  * A tool result goes straight into a model's context, so an unbounded one is somebody else's server
@@ -211,6 +334,10 @@ type Connection = {
   url: string;
   /** The bearer token for this server, already decrypted. Absent for a server that needs none. */
   token?: string;
+  /** Per-server retry/timeout policy (G24). Absent uses {@link DEFAULT_RETRY_POLICY}. */
+  retry?: Partial<McpRetryPolicy>;
+  /** The run's abort signal, when there is one, so a cancel ends a backoff immediately. */
+  signal?: AbortSignal;
 };
 
 /**
@@ -353,13 +480,48 @@ async function withClient<T>(
   } catch (error) {
     // Rewrapped so a caller never has to care whether the failure came from the transport, the
     // handshake or the call, and so the message that reaches an audit row and an admin page is one
-    // sentence rather than a stack.
-    throw new McpServerError(vendorFailure(error));
+    // sentence rather than a stack. An auth refusal keeps its `code` so a caller can tell "needs
+    // reconnecting" from "the server broke" (G24).
+    const status =
+      typeof error === "object" && error !== null && "code" in error
+        ? (error as { code?: unknown }).code
+        : undefined;
+    const wrapped = new McpServerError(vendorFailure(error));
+    if (typeof status === "number")
+      (wrapped as { code?: number }).code = status;
+    throw wrapped;
   } finally {
     await client.close().catch(() => {
       // A server that will not say goodbye is not a failure of the work that just succeeded.
     });
   }
+}
+
+/**
+ * Run one attempt, retrying only transport-shaped failures under the server's policy.
+ *
+ * Each retry builds a fresh client, because the whole design here is no pooled sessions: a retry
+ * after a dropped session must not reuse the session id that was dropped.
+ */
+async function withRetry<T>(
+  connection: Connection,
+  attempt: () => Promise<T>,
+): Promise<T> {
+  const policy = retryPolicy(connection.retry);
+  let lastError: unknown;
+  for (let index = 0; index <= policy.maxRetries; index += 1) {
+    connection.signal?.throwIfAborted();
+    try {
+      return await attempt();
+    } catch (error) {
+      lastError = error;
+      if (index >= policy.maxRetries || !retryableMcpFailure(error))
+        throw error;
+      // Exponential backoff from the policy's base delay: 2 s, 4 s, 8 s.
+      await sleep(policy.retryDelayMs * 2 ** index, connection.signal);
+    }
+  }
+  throw lastError;
 }
 
 /**
@@ -407,17 +569,47 @@ function declaredEffect(annotations: ToolAnnotations | undefined) {
 
 /** What this server says it offers, right now. */
 export async function listTools(connection: Connection): Promise<ListedTool[]> {
-  return withClient(connection, async (client) => {
-    const result = await client.listTools(undefined, {
-      timeout: LIST_TIMEOUT_MS,
-    });
-    return result.tools.map((tool) => ({
-      name: tool.name,
-      description: tool.description ?? "",
-      inputSchema: (tool.inputSchema ?? {}) as Record<string, unknown>,
-      ...declaredEffect(tool.annotations),
-    }));
-  });
+  const policy = retryPolicy(connection.retry);
+  // A listing is discovery, not a tool call: its timeout is the shipped listing budget, never
+  // widened to the call timeout a long-running tool might need.
+  const timeout = Math.min(policy.timeoutMs, LIST_TIMEOUT_MS);
+  return withRetry(connection, () =>
+    withClient(connection, async (client) => {
+      const result = await client.listTools(undefined, { timeout });
+      return result.tools.map((tool) => ({
+        name: tool.name,
+        description: tool.description ?? "",
+        inputSchema: (tool.inputSchema ?? {}) as Record<string, unknown>,
+        ...declaredEffect(tool.annotations),
+      }));
+    }),
+  );
+}
+
+/**
+ * A cheap reachability probe (G24), for the admin page and a degraded server.
+ *
+ * Lists tools with the server's own policy; `ok: false` carries whether the failure looks like an
+ * auth problem (`needsAuth`), which is the difference between "press Refresh" and "press Connect".
+ */
+export async function probeServer(connection: Connection): Promise<{
+  ok: boolean;
+  tools: number;
+  needsAuth: boolean;
+  error?: string;
+}> {
+  try {
+    const tools = await listTools(connection);
+    return { ok: true, tools: tools.length, needsAuth: false };
+  } catch (error) {
+    return {
+      ok: false,
+      tools: 0,
+      needsAuth: authRequiredMcpFailure(error),
+      error:
+        error instanceof Error ? error.message.slice(0, 300) : "unknown error",
+    };
+  }
 }
 
 export type McpCallResult = {
@@ -441,17 +633,20 @@ export async function callTool(
   toolName: string,
   args: Record<string, unknown>,
 ): Promise<McpCallResult> {
-  return withClient(connection, async (client) => {
-    const result = await client.callTool(
-      { name: toolName, arguments: args },
-      undefined,
-      { timeout: CALL_TIMEOUT_MS },
-    );
+  const policy = retryPolicy(connection.retry);
+  return withRetry(connection, () =>
+    withClient(connection, async (client) => {
+      const result = await client.callTool(
+        { name: toolName, arguments: args },
+        undefined,
+        { timeout: policy.timeoutMs },
+      );
 
-    const { text, truncated } = resultText(
-      result.content,
-      "structuredContent" in result ? result.structuredContent : undefined,
-    );
-    return { text, isError: result.isError === true, truncated };
-  });
+      const { text, truncated } = resultText(
+        result.content,
+        "structuredContent" in result ? result.structuredContent : undefined,
+      );
+      return { text, isError: result.isError === true, truncated };
+    }),
+  );
 }

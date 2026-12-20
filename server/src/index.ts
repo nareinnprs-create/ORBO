@@ -17,6 +17,7 @@ import {
   headlessTurnRefusal,
   installEnterpriseControls,
 } from "./admin/controls";
+import { createEnterpriseSettingsStore } from "./admin/enterprise-store";
 import { createGovernanceStore } from "./admin/governance-store";
 import {
   CoworkerUnavailableError,
@@ -52,6 +53,7 @@ import {
   createWakeUpStore,
   wakeUpTools,
 } from "./agents/wake-up";
+import { createAnnouncementStore } from "./announcements/routes";
 import { createApp, type DeploymentToolCaller } from "./app";
 import { createApprovedActionExecutor } from "./approvals/execute";
 import {
@@ -92,6 +94,7 @@ import { createRoleRepository } from "./auth/guards";
 import { createIdentityProviderStore } from "./auth/identity-provider-store";
 import { createOrganizationAuth } from "./auth/organization";
 import { organizationUserStore } from "./auth/organization-store";
+import { createPasskeyStore } from "./auth/passkeys";
 import type { ORBORole } from "./auth/roles";
 import {
   loadAttachmentForTurn,
@@ -124,7 +127,10 @@ import {
   createHeadlessComputerTools,
   HeadlessToolSuspension,
 } from "./computer/headless-tools";
+import { createLocalUseStore } from "./computer/local-use";
 import { createPageFrameStore } from "./computer/page-frames";
+import { createComputerParityStore } from "./computer/parity";
+import { createParityStore } from "./computer/parity-store";
 import { startPolicyListener } from "./computer/policy-listener";
 import { withPolicyPushOnWake } from "./computer/policy-network";
 import {
@@ -135,6 +141,7 @@ import {
   createComputerProvider,
   describeComputerIsolation,
 } from "./computer/provider";
+import { createSiteLoginStore } from "./computer/site-logins";
 import { createSnapshotStore } from "./computer/snapshot-store";
 import { streamPathBotId } from "./computer/stream-path";
 import { loadConfig } from "./config";
@@ -151,6 +158,7 @@ import { OrboIntelligence } from "./copilot-layer/thread-store";
 import {
   createCredentialAdminService,
   createCredentialStore,
+  decryptCredentialForUse,
   resolveModelApiKey,
 } from "./credentials";
 import { createDatabase } from "./db/client";
@@ -172,6 +180,7 @@ import type { DeliveryScope } from "./delivery/types";
 import { DeliveryRefusedError } from "./delivery/types";
 import { createDemonstrationRecorder } from "./demonstrations/recording";
 import { createDemonstrationStore } from "./demonstrations/store";
+import { createSurveyStore } from "./feedback/survey-routes";
 import {
   createHostAccessBroker,
   HostAccessRefusedError,
@@ -191,14 +200,23 @@ import { createMemoryStore } from "./memory/store";
 import { memoryTools } from "./memory/tools";
 import { runDueWatchChecks } from "./monitors/store";
 import { createNotificationStore } from "./notifications/routes";
+import { createKnowledgeStore } from "./pages/knowledge";
 import { createPdfStore } from "./pages/pdf-store";
 import { createReviewAccess, reviewSpacePageTool } from "./pages/review-routes";
+import { spaceTools } from "./pages/space-tools";
 import { createPageStore } from "./pages/store";
+import { createAutomationHealthStore } from "./parity/automation";
+import {
+  createSlackScheduleStore,
+  sweepDueSlackSchedules,
+} from "./parity/slack-schedule";
+import { buildParity } from "./parity/wiring";
 import { createSignInNotifier, createSignInResumer } from "./passwords/resume";
 import { createSignInService } from "./passwords/service";
 import { createPasswordStore } from "./passwords/store";
 import { createOnboardingStore } from "./people/onboarding";
 import { createPeopleStore } from "./people/store";
+import { createPersonalContext } from "./personal-context";
 import { createAccountModeSwitch } from "./plugins/account-mode";
 import { useRoutineTools } from "./plugins/builtin-routines";
 import { useComposioClient } from "./plugins/composio";
@@ -215,6 +233,7 @@ import {
   grantedSkills,
   grantedTools,
   REFUSAL_MARKER,
+  serverInstructionsFor,
   vendorAnswer,
 } from "./plugins/tools";
 import { createProactiveEngine } from "./proactive/engine";
@@ -259,7 +278,18 @@ import { createRoutineRunner } from "./routines/runner";
 import { createRoutineStore } from "./routines/store";
 import { createIntentRouter } from "./routing/classify";
 import { createModelCompleter } from "./routing/model";
+import {
+  createScmService,
+  createScmStore,
+  scmForgeRegistryFromEnv,
+} from "./scm/service";
 import { createEmailSender, emailConfigFromEnv } from "./sends/email";
+import {
+  createHostIMessageSender,
+  imessageConfigFromEnv,
+} from "./sends/imessage";
+import { createMailboxSender } from "./sends/mailbox";
+import { createPhoneCaller, phoneConfigFromEnv } from "./sends/phone";
 import {
   createSlackWebhookReader,
   createSlackWebhookSender,
@@ -267,6 +297,7 @@ import {
 import { createSendsStore } from "./sends/store";
 import { sendDailyCapFromEnv, sendTools } from "./sends/tools";
 import { createTeamBots } from "./team-bots/team-bots";
+import { createClientReportStore } from "./telemetry/client-reports";
 import {
   createPackageStatusReader,
   loadTenantPackage,
@@ -278,6 +309,14 @@ import { createUserInstructionsStore } from "./user-instructions";
 import { createUserPreferencesStore } from "./user-preferences";
 import { createVoiceSessionStore } from "./voice/sessions";
 import { createVoiceSummarizer } from "./voice/summary";
+import {
+  type CloudSink,
+  createGoogleDriveSink,
+  createOneDriveSink,
+  createS3Sink,
+  s3ConfigFromEnv,
+} from "./work/cloud-sync";
+import { cloudSyncSourcesFromPages } from "./work/cloud-sync-routes";
 import { repeatAfterEach } from "./work/loop";
 import {
   createWorkQueue,
@@ -287,6 +326,7 @@ import {
 } from "./work/queue";
 import { startResearchSweep } from "./work/research-runner";
 import { createTaskLedger } from "./work/tasks";
+import { createWorkspaceContextStore } from "./workspace-context";
 
 /**
  * Who is asking, for an ORBO request.
@@ -379,6 +419,9 @@ const agentProfileStore = createAgentProfileStore(
 // Read here rather than beside the synchronise below, because the package names the deployment and
 // the channel store needs that name before it can mint a thread id.
 const tenantPackage = await loadTenantPackage(config.tenantPackageDirectory);
+// G21: the unified retrieval store over Spaces pages, PDFs and attachments. Built once
+// so the routes index into it, the agent tools search it, and `/api/knowledge` reads it.
+const knowledgeStore = createKnowledgeStore(database);
 const threadIdentity = createThreadIdentity(
   config.deploymentId ?? tenantPackage.tenantId,
 );
@@ -452,9 +495,19 @@ const auth: AuthService | undefined = config.organizationAuthUrl
     : undefined;
 // Each computer is pushed its network policy on the way to the action that woke it, because a
 // computer refuses every connection until one arrives (see `withPolicyPushOnWake`).
+/*
+ * G9-G11: per-Bot computer parity controls (tunnel toggle, forever box, local use), read from the
+ * durable copy before the first action so a restart does not silently reset them.
+ */
+const parityStore = createComputerParityStore(
+  await createParityStore(database)
+    .load()
+    .catch(() => ({})),
+);
 const computerProvider = config.computer
   ? withPolicyPushOnWake(createComputerProvider(config.computer), {
       policyForBot: (botId) => enterpriseControls()?.policyForBot(botId),
+      parityForBot: (botId) => parityStore.get(botId),
       ...(config.computer.token ? { token: config.computer.token } : {}),
     })
   : undefined;
@@ -660,6 +713,11 @@ const computerGateway = computerProvider
       pageFrames: pageFrameStore,
       allowPrivateHosts: config.computer?.allowPrivateHosts,
       token: config.computer?.token,
+      parity: {
+        store: parityStore,
+        persist: (botId, state) =>
+          createParityStore(database).save(botId, state),
+      },
     })
   : undefined;
 
@@ -1081,6 +1139,8 @@ const hostAccessBroker = createHostAccessBroker(Date.now, {
 // server-dispatched: the selected Bot and the signed-in owner are bound here, then the desktop worker
 // receives only opaque grant ids and relative paths.
 const personalMemoryStore = createMemoryStore(database);
+// G16: the desktop's latest app/window report, read by runs and written through /api/memory/workspace.
+const workspaceContextStore = createWorkspaceContextStore(database);
 const demonstrationStore = createDemonstrationStore(database);
 const demonstrationRecorder = createDemonstrationRecorder({
   store: demonstrationStore,
@@ -1103,6 +1163,28 @@ const memoryIngestion = createMemoryIngestion({
 const proactiveReadOnlyRefs = createReadOnlyClassifier(pluginStore);
 const loadPersonalMemoryForActor = (ownerUserId: string) => (botId: string) =>
   memoryIngestion.contextFor(ownerUserId, botId);
+// G15: one personal profile for every Bot, assembled from the stores the settings screens use.
+const notificationStore = createNotificationStore(database);
+const personalContext = createPersonalContext({
+  database,
+  memories: personalMemoryStore,
+  notifications: notificationStore,
+  connectedAccounts: async (userId) =>
+    (await pluginStore.connectionsFor(userId)).length +
+    (await pluginStore.brokeredConnectionsFor(userId)).length,
+  // A view's logins carry no secret (passwords/service.ts strips the encrypted value).
+  savedPasswords: async (userId) =>
+    (await signInService?.logins(userId))?.logins ?? [],
+  workspaceReportedAt: async (userId) => {
+    const latest = await workspaceContextStore.read(userId);
+    return latest ? new Date(latest.reportedAt) : null;
+  },
+});
+const loadPersonalContextForActor = (actorId: string) => () =>
+  personalContext.prompt(actorId);
+// G16: what app and window the person is in, for every Bot.
+const loadWorkspaceContextForActor = (actorId: string) => () =>
+  workspaceContextStore.prompt(actorId);
 const memorySweep = repeatAfterEach(async () => {
   try {
     await memoryIngestion.syncDue();
@@ -1151,14 +1233,71 @@ const slackWebhookReader = createSlackWebhookReader({
 const slackSender = (await slackWebhookReader.readWebhook())
   ? createSlackWebhookSender(slackWebhookReader)
   : undefined;
+/*
+ * First-party send surfaces (G25). Each is offered only when its transport is configured — Twilio
+ * Voice for phone calls, the desktop iMessage bridge on a Mac, and a connected Gmail/Outlook
+ * mailbox token. The mailbox token is read per build of the tool list, so connecting or
+ * disconnecting a mailbox takes effect on the next run rather than after a restart.
+ */
+const phoneConfig = phoneConfigFromEnv(process.env);
+const phoneCaller = phoneConfig ? createPhoneCaller(phoneConfig) : undefined;
+const imessageConfig = imessageConfigFromEnv(process.env);
+const imessageSender = imessageConfig
+  ? createHostIMessageSender(imessageConfig)
+  : undefined;
+const mailboxSenderFor = async (kind: "gmail" | "outlook") => {
+  try {
+    const found = await credentialStore.findLiveByKey({
+      kind: "mcp_user_token",
+      provider: kind,
+      keyId: "deployment",
+    });
+    if (!found) return undefined;
+    const token = await decryptCredentialForUse(
+      config.keyEncryptionKey,
+      credentialStore,
+      found.id,
+    );
+    return token ? createMailboxSender(kind, token) : undefined;
+  } catch {
+    // A missing or unusable mailbox credential leaves the surface unoffered, not the run broken.
+    return undefined;
+  }
+};
 const sendCaps = {
   email: sendDailyCapFromEnv(process.env, "ORBO_SEND_EMAIL_DAILY_CAP"),
   slack: sendDailyCapFromEnv(process.env, "ORBO_SEND_SLACK_DAILY_CAP"),
+  phone: sendDailyCapFromEnv(process.env, "ORBO_SEND_PHONE_DAILY_CAP"),
+  imessage: sendDailyCapFromEnv(process.env, "ORBO_SEND_IMESSAGE_DAILY_CAP"),
+  gmail: sendDailyCapFromEnv(process.env, "ORBO_SEND_GMAIL_DAILY_CAP"),
+  outlook: sendDailyCapFromEnv(process.env, "ORBO_SEND_OUTLOOK_DAILY_CAP"),
 };
 
 const loadToolsForActor =
   (actorId: string, initiator: AuditInitiator = PERSON_INITIATOR) =>
   async (botId: string) => [
+    ...(await (async () => {
+      const [gmail, outlook] = await Promise.all([
+        mailboxSenderFor("gmail"),
+        mailboxSenderFor("outlook"),
+      ]);
+      return sendTools({
+        store: sendsStore,
+        approvalGate: approvalService.gate,
+        auditStore: bootAuditStore,
+        ownerUserId: actorId,
+        agentId: botId,
+        initiator,
+        ...(emailSender ? { email: emailSender } : {}),
+        ...(slackSender ? { slack: slackSender } : {}),
+        ...(phoneCaller ? { phone: phoneCaller } : {}),
+        ...(imessageSender ? { imessage: imessageSender } : {}),
+        ...(gmail ? { gmail } : {}),
+        ...(outlook ? { outlook } : {}),
+        actions: sendsStore,
+        caps: sendCaps,
+      });
+    })()),
     ...wakeUpTools({
       store: wakeUpStore,
       ownerUserId: actorId,
@@ -1179,17 +1318,6 @@ const loadToolsForActor =
      * proactive runs refuse them like every other write, because restrictToolsForRun narrows this
      * same list to reads for background research.
      */
-    ...sendTools({
-      store: sendsStore,
-      approvalGate: approvalService.gate,
-      auditStore: bootAuditStore,
-      ownerUserId: actorId,
-      agentId: botId,
-      initiator,
-      ...(emailSender ? { email: emailSender } : {}),
-      ...(slackSender ? { slack: slackSender } : {}),
-      caps: sendCaps,
-    }),
     ...(await grantedTools({
       store: pluginStore,
       botId,
@@ -1335,6 +1463,12 @@ const signRunForActor =
  */
 const loadVendors = async () =>
   (await pluginStore.listServers()).map((server) => server.id);
+
+/**
+ * Per-server guidance (G24): the catalogue's shipped note plus the deployment's custom
+ * instructions. Best-effort like vendors: a failed read costs a paragraph, never a run.
+ */
+const loadServerInstructions = async () => serverInstructionsFor(pluginStore);
 
 /*
  * How a run's tools are narrowed to the ones it is about.
@@ -1601,6 +1735,45 @@ const coordination = createCoordinationTools({
     };
   },
 });
+// G21/G22: one page store for the process, shared by the routes and the agent's page tools.
+const pageStore = createPageStore(database);
+
+/*
+ * SCM/PR integration (G26) and cloud file sync (G27) wiring. Built once at boot: the allowlist
+ * store and forge registry for SCM, and the sink resolver for cloud sync. Both are stateless
+ * beyond the database and the process's in-memory caches.
+ */
+const scmService = createScmService({
+  store: createScmStore(database),
+  forges: scmForgeRegistryFromEnv(process.env),
+  approvalGate: approvalService.gate,
+  auditStore: bootAuditStore,
+});
+const s3SyncConfig = s3ConfigFromEnv(process.env);
+const cloudSyncSinkFor = async (
+  kind: "s3" | "onedrive" | "google-drive",
+): Promise<CloudSink | null> => {
+  if (kind === "s3") return s3SyncConfig ? createS3Sink(s3SyncConfig) : null;
+  try {
+    const found = await credentialStore.findLiveByKey({
+      kind: "mcp_user_token",
+      provider: kind,
+      keyId: "deployment",
+    });
+    if (!found) return null;
+    const token = await decryptCredentialForUse(
+      config.keyEncryptionKey,
+      credentialStore,
+      found.id,
+    );
+    if (!token) return null;
+    return kind === "onedrive"
+      ? createOneDriveSink(token)
+      : createGoogleDriveSink(token);
+  } catch {
+    return null;
+  }
+};
 const coordinationForActor =
   (
     actorId: string,
@@ -1665,10 +1838,34 @@ const coordinationForActor =
         return result.text;
       },
     }));
+    // G21/G22: retrieval over the person's Spaces/files and page read/append tools,
+    // scoped to the run's owner and Bot. The write tool is revision-checked and never
+    // replaces content; the review-before-save HITL tool stays the full-draft path.
+    const spaceToolList = spaceTools({
+      pages: pageStore,
+      knowledge: knowledgeStore,
+      ownerUserId: run.actorId,
+      agentId: run.botId,
+      ...(run.initiator ? { initiator: run.initiator } : {}),
+      auditStore: bootAuditStore,
+      onPageIndexed: async (page) => {
+        await knowledgeStore
+          .index({
+            ownerUserId: page.ownerUserId,
+            sourceType: "page",
+            sourceId: page.id,
+            spaceId: page.spaceId,
+            title: page.title,
+            text: `${page.title}\n\n${page.content}`,
+          })
+          .catch(() => undefined);
+      },
+    });
     // The review-before-save HITL tool: the card approves it and saves through
     // `/api/pages/:threadId/reviewed-page`, so it is offered to every live run.
     return [
       ...coordinationTools,
+      ...spaceToolList,
       reviewSpacePageTool({
         ...(run.initiator ? { initiator: run.initiator } : {}),
       }),
@@ -1751,9 +1948,14 @@ const routineIntelligence = observeIntelligenceAuthentication(
 // Intelligence gateway (see `routines/run-turn.ts`).
 const routineAgentRunner = new IntelligenceAgentRunner({ inMemory: true });
 
+// G31: fatigue/backoff metrics for routine runs; the runner writes every failed and successful
+// firing here, and the metrics route reads it (see parity/automation.ts).
+const automationHealth = createAutomationHealthStore(database);
+
 const routineRunner = createRoutineRunner({
   routineStore,
   channelStore,
+  automationHealth,
   runTurn: createTurnRunner({
     intelligence: routineIntelligence,
     runner: routineAgentRunner,
@@ -1822,6 +2024,9 @@ const actorAgentResolver = createActorAgentResolver({
     return copilotRuntime.learning?.acquire;
   },
   loadPersonalMemoryForActor,
+  loadPersonalContextForActor,
+  loadWorkspaceContextForActor,
+  loadServerInstructions,
 });
 
 const copilotRuntime = mountCopilotRuntime(
@@ -2571,7 +2776,25 @@ const deliverySweeps = DELIVERY_WORK_KINDS.map((kind) =>
 );
 
 /*
- * The watches (TD-06). The durable store answers the whole pass — claim what is due
+ * G30 scheduled Slack messages: Slack posts a scheduled message at its `post_at` itself, so this
+ * sweep only marks the ledger rows whose moment has passed as sent (see parity/slack-schedule.ts).
+ */
+const slackScheduleStore = createSlackScheduleStore(database);
+const slackScheduleSweep = repeatAfterEach(async () => {
+  try {
+    await sweepDueSlackSchedules({ store: slackScheduleStore });
+  } catch (error) {
+    console.error(
+      JSON.stringify({
+        type: "slack-schedule-sweep-error",
+        error: error instanceof Error ? error.message : String(error),
+      }),
+    );
+  }
+}, 60_000);
+
+/*
+ * The watches (TD-06). The durable store answers the whole pass - claim what is due
  * (`for update skip locked`, so replicas never check the same watch twice), check it, fan the
  * firing out to a notification row, persist the new baseline — so this loop is only the clock:
  * one call, its outcomes logged, the next pass a minute later. A failed pass is logged and the
@@ -3046,6 +3269,11 @@ repeatAfterEach(async () => {
     }
     // Same pass: one statement, deletes by age, and two replicas running it changes nothing.
     await forgetSettledMining(memoryMiner);
+    // G17: reclaim memories past the person's retention window.
+    const purged = await personalMemoryStore.purgeExpired();
+    if (purged > 0) {
+      console.info(JSON.stringify({ type: "memory-retention", purged }));
+    }
   } catch (error) {
     // Never fatal, and never loud enough to drown the log: a deployment with no model configured
     // reaches this on every pass, and it has not gone wrong, it simply remembers nothing.
@@ -3082,6 +3310,35 @@ guardHostAccess(
   (message) => new HostAccessRefusedError(message),
 );
 auditRoutineStore(routineStore, bootAuditStore);
+
+/*
+ * G1–G8 parity modules: plan/goal loops, subagents, worktrees, the multi-agent dashboard, model
+ * routing, workflows/hooks, the side-question agent and run traces. Built here so the routes share
+ * the deployment's database, audit trail, task ledger and model completer; mounted by createApp
+ * through the appended `parity` argument.
+ */
+const parity = buildParity({
+  database,
+  auditStore: bootAuditStore,
+  auditReader: createAuditReader(database),
+  ledger: createTaskLedger(database),
+  complete: chooseSkills,
+  modelAvailable: async () => true,
+  readThread: async (ownerUserId, threadId) => {
+    const history = await routineIntelligence
+      .getThreadMessages({ threadId, userId: ownerUserId })
+      .catch(() => ({
+        messages: [] as { role?: string; content?: unknown }[],
+      }));
+    return history.messages.map((message) => ({
+      role: typeof message.role === "string" ? message.role : "user",
+      text:
+        typeof message.content === "string"
+          ? message.content
+          : JSON.stringify(message.content ?? ""),
+    }));
+  },
+});
 
 const app = createApp(
   config,
@@ -3159,6 +3416,36 @@ const app = createApp(
       return { text, isError: text.startsWith(REFUSAL_MARKER) };
     }
     const { name, args, botId, actorId, initiator } = input;
+    if (
+      name === "search_knowledge" ||
+      name.startsWith("read_space_page") ||
+      name.startsWith("list_space_pages") ||
+      name.startsWith("append_to_space_page")
+    ) {
+      const tool = spaceTools({
+        pages: pageStore,
+        knowledge: knowledgeStore,
+        ownerUserId: actorId,
+        agentId: botId,
+        ...(initiator ? { initiator } : {}),
+        auditStore: bootAuditStore,
+        onPageIndexed: async (page) => {
+          await knowledgeStore
+            .index({
+              ownerUserId: page.ownerUserId,
+              sourceType: "page",
+              sourceId: page.id,
+              spaceId: page.spaceId,
+              title: page.title,
+              text: `${page.title}\n\n${page.content}`,
+            })
+            .catch(() => undefined);
+        },
+      }).find((candidate) => candidate.name === name);
+      if (!tool) return null;
+      const text = await tool.execute(args);
+      return { text, isError: text.startsWith(REFUSAL_MARKER) };
+    }
     const memory = memoryTools({
       store: personalMemoryStore,
       ingestion: memoryIngestion,
@@ -3211,6 +3498,37 @@ const app = createApp(
     approvals: approvalService,
     shared: { modes: accountModes, use: sharedUseStore },
     ...(signInService ? { passwords: signInService } : {}),
+    // G13: the per-site logins vault the computer profile uses (never plaintext in a transcript).
+    siteLogins: createSiteLoginStore(database, config.keyEncryptionKey),
+    // G11: the separate per-user opt-in gate for driving the user's desktop.
+    localComputerUse: createLocalUseStore(database),
+    ...(process.env.ORBO_DESKTOP_LOCAL_COMPUTER_URL?.trim()
+      ? {
+          localSidecar: () => async (action) => {
+            const response = await fetch(
+              `${process.env.ORBO_DESKTOP_LOCAL_COMPUTER_URL?.trim().replace(/\/$/, "")}/action`,
+              {
+                method: "POST",
+                headers: {
+                  "content-type": "application/json",
+                  ...(process.env.ORBO_DESKTOP_HOST_TOKEN
+                    ? {
+                        authorization: `Bearer ${process.env.ORBO_DESKTOP_HOST_TOKEN}`,
+                      }
+                    : {}),
+                },
+                body: JSON.stringify(action),
+                signal: AbortSignal.timeout(30_000),
+              },
+            );
+            if (!response.ok)
+              throw new Error(
+                `The desktop sidecar answered ${response.status}.`,
+              );
+            return response.json().catch(() => ({}));
+          },
+        }
+      : {}),
     demonstrations: {
       store: demonstrationStore,
       recorder: demonstrationRecorder,
@@ -3230,6 +3548,8 @@ const app = createApp(
         slack: deliveryProviders.slack,
         twilio: deliveryProviders.sms,
         pushProjectId: deliveryProviders.pushProjectId,
+        // G30: the sender the scheduled-Slack route asks for `chat.scheduleMessage`.
+        ...(slackSender ? { slackSender } : {}),
       },
       webhooks: {
         store: deliveryStore,
@@ -3240,7 +3560,12 @@ const app = createApp(
         twilio: deliveryProviders.sms,
       },
     },
-    memory: { store: personalMemoryStore, ingestion: memoryIngestion },
+    memory: {
+      store: personalMemoryStore,
+      ingestion: memoryIngestion,
+      personalContext,
+      workspace: workspaceContextStore,
+    },
     proactive: { store: proactiveStore, engine: proactiveEngine },
     responsibilities: {
       store: responsibilityStore,
@@ -3308,12 +3633,32 @@ const app = createApp(
         : {}),
     },
     // Spaces/Pages/PDFs: one document model for the library and the PDF pipeline.
+    // G21 adds the knowledge store the routes index into and `/api/knowledge` reads.
     pages: {
       pages: {
-        ...createPageStore(database),
+        ...pageStore,
         canAccessSpaceForThread: createReviewAccess(database),
       },
       pdf: createPdfStore(database),
+      knowledge: knowledgeStore,
+    },
+    /*
+     * SCM/PR integration (G26): repo allowlist, PR status polling with caches and backoff,
+     * CODEOWNERS, review drafts. Forge tokens come from ORBO_SCM_<FORGE>_TOKEN at boot; an
+     * administrator can also connect a forge from the admin screen, which replaces the in-memory
+     * config (the token itself lives in the vault).
+     */
+    scm: scmService,
+    /*
+     * Cloud file sync (G27): export pages and project notes to S3, OneDrive or Google Drive
+     * through the unified task ledger. Sinks are built lazily per request from env/vault, so a
+     * sink that is not configured is refused by name rather than listed.
+     */
+    cloudSync: {
+      ledger: createTaskLedger(database),
+      database,
+      sinkFor: cloudSyncSinkFor,
+      sources: cloudSyncSourcesFromPages(pageStore),
     },
   },
   // Wave 4 governance: roster, policy acceptance, DSR records, usage metering and model prices.
@@ -3322,6 +3667,19 @@ const app = createApp(
   createGovernanceStore(database),
   // Evidence bundles Bots produced, appended last to match createApp's positional order.
   evidenceBundleStore,
+  // G1–G8 parity routes, appended after evidence bundles to match createApp's positional order.
+  parity,
+  // G46 client crash/ANR reports, appended last to match createApp's positional order.
+  createClientReportStore(database),
+  // G42 feedback/survey responses, appended last to match createApp's positional order.
+  createSurveyStore(database),
+  // G41 in-app announcements, appended last to match createApp's positional order.
+  createAnnouncementStore(database),
+  // G37/G38 seats, spend caps, trials, org policy and service accounts, appended last.
+  createEnterpriseSettingsStore(database),
+  // G39 passkeys, appended last. The default verifier refuses everything until a WebAuthn
+  // verifier is injected; registration never stores an unverified credential.
+  createPasskeyStore(database),
 );
 
 /**
@@ -3584,6 +3942,7 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
     groupSweep.stop();
     monitorSweep.stop();
     for (const sweep of deliverySweeps) sweep.stop();
+    slackScheduleSweep.stop();
     void Promise.allSettled([
       channelActivityListener.stop(),
       policyListener.stop(),

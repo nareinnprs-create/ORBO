@@ -14,6 +14,10 @@ import { currentUserQueryOptions, needsOnboarding } from "@/lib/auth/queries";
 import { appConfig } from "@/lib/generated/application-config";
 import { healthQueryOptions } from "@/lib/health/queries";
 import { completeOnboardingMutationOptions } from "@/lib/onboarding/mutations";
+import {
+  type JobRole,
+  marketplaceQueryOptions,
+} from "@/lib/plugins/marketplace";
 import { queryClient } from "@/query-client";
 
 export const Route = createFileRoute("/_authed/onboarding")({
@@ -302,7 +306,68 @@ function PolicyStep({
   );
 }
 
-const STEP_COUNT = 4;
+/**
+ * The role step (G23): pick a job role to see its starter prompts and recommended connectors.
+ * The pick is carried to the completion POST (`role`), which stores it in the person's
+ * preferences so the Plugins page can recommend the same connectors later. Skippable: a person
+ * who does not pick a role finishes exactly as before.
+ */
+function RoleStep({
+  role,
+  onRole,
+}: {
+  role: JobRole | null;
+  onRole: (role: JobRole | null) => void;
+}) {
+  const marketplace = useQuery(marketplaceQueryOptions());
+  const packs = marketplace.data?.roles ?? [];
+  const chosen = packs.find((pack) => pack.role === role) ?? null;
+  return (
+    <div className="w-full flex flex-col items-center justify-center">
+      <h1 className="font-heading text-3xl font-medium tracking-tight max-w-md text-center">
+        What kind of work do you do?
+      </h1>
+      <p className="mt-2 max-w-md text-center text-muted-foreground text-sm">
+        Pick a role for starter prompts and connector recommendations. You can
+        change it any time.
+      </p>
+      <div className="mt-8 grid w-full max-w-lg grid-cols-2 gap-2 md:grid-cols-4">
+        {packs.map((pack) => (
+          <button
+            aria-pressed={role === pack.role}
+            className={`rounded-lg border p-3 text-sm transition-colors ${
+              role === pack.role
+                ? "border-diya-rich-teal bg-diya-rich-teal/5"
+                : "border-border bg-card hover:border-foreground/20"
+            }`}
+            key={pack.role}
+            onClick={() => onRole(role === pack.role ? null : pack.role)}
+            type="button"
+          >
+            {pack.label}
+          </button>
+        ))}
+      </div>
+      {chosen ? (
+        <div className="mt-6 w-full max-w-lg">
+          <p className="mb-2 font-medium text-sm">Starter prompts</p>
+          <ul className="flex flex-col gap-2">
+            {chosen.starterPrompts.map((prompt) => (
+              <li
+                className="rounded-lg border border-border bg-card px-3 py-2 text-sm"
+                key={prompt}
+              >
+                {prompt}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+const STEP_COUNT = 5;
 
 /** A pane arrives from the side the journey is moving toward, and leaves out the other. */
 const variants = {
@@ -326,10 +391,13 @@ function RouteComponent() {
   // The policy step's acknowledgement. Not persisted across reloads: an unacknowledged reload
   // simply shows the step again, which is the point of an acknowledgement.
   const [policyAccepted, setPolicyAccepted] = React.useState(false);
+  // The role picked on the role step (G23); carried to the completion POST when chosen.
+  const [role, setRole] = React.useState<JobRole | null>(null);
   const [ref, bounds] = useMeasure();
 
   const last = step === STEP_COUNT - 1;
   const policyStep = step === 2;
+  const roleStep = step === 3;
   const blocked = policyStep && !policyAccepted;
 
   const go = (to: number) => {
@@ -338,7 +406,7 @@ function RouteComponent() {
   };
 
   const finish = () => {
-    complete.mutate(undefined, {
+    complete.mutate(role ? { role } : undefined, {
       onSuccess: () => setLeaving(true),
     });
   };
@@ -393,6 +461,8 @@ function RouteComponent() {
                       accepted={policyAccepted}
                       onAccept={setPolicyAccepted}
                     />
+                  ) : roleStep ? (
+                    <RoleStep role={role} onRole={setRole} />
                   ) : (
                     <FirstBotStep chosenId={chosenId} onChoose={setChosenId} />
                   )}

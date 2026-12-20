@@ -7,6 +7,7 @@ import {
   IconFile,
   IconThumbDown,
   IconThumbUp,
+  IconVolume,
   IconX,
 } from "@tabler/icons-react";
 import { motion, useReducedMotion } from "motion/react";
@@ -19,6 +20,8 @@ import {
   useState,
 } from "react";
 import { Streamdown } from "streamdown";
+import { PageConversationDrawer } from "@/components/pages/conversation-drawer";
+import { PageReviewCard } from "@/components/pages/review-card";
 import { Bubble, BubbleContent } from "@/components/ui/bubble";
 import {
   Dialog,
@@ -47,9 +50,12 @@ import { readResponsibilityTurn } from "@/lib/channels/responsibility-turn";
 import { readFiring } from "@/lib/channels/routine-firing";
 import type { Attachment } from "@/lib/client-runtime";
 import {
+  useCopilotChatConfiguration,
   useRenderActivityMessage,
   useRenderToolCall,
 } from "@/lib/client-runtime";
+import { reviewDraftFrom } from "@/lib/copilot/page-review-tool";
+import { deploymentCapabilitiesQueryOptions } from "@/lib/deployment/queries";
 import { markdownComponents } from "@/lib/markdown";
 import { EASE_OUT, ENTRANCE_SECONDS } from "@/lib/motion";
 import { readToolName } from "@/lib/plugins/tool-name";
@@ -60,8 +66,10 @@ import {
   toolResultFailed,
 } from "@/lib/plugins/tool-result";
 import { readTeamBotConsent } from "@/lib/team-bots";
+import { speakReply, stopSpeaking } from "@/lib/tts";
 import { cn } from "@/lib/utils";
 import { VOICE_CHAT_ACTIVITY, type VoiceChatEntry } from "@/lib/voice/archive";
+import { queryClient } from "@/query-client";
 import {
   BrowserActivity,
   groupBrowserSteps,
@@ -101,6 +109,12 @@ type ChatTranscriptProps = {
    * be told, and only the thing that ended the turn knows which one happened.
    */
   stopped?: string;
+  /**
+   * G42/G46: the conversation these messages belong to, and the agent the last answer came from.
+   * Passed so the thumbs under the answer can persist the vote to `/api/turn-feedback` with its
+   * real context instead of holding it in component state; omitted by callers with no server.
+   */
+  feedbackContext?: { agentId?: string; threadId?: string };
 };
 
 /** One shared empty array, so a screen without a queue does not hand down a new one per render. */
@@ -271,6 +285,50 @@ function TurnFeedback({
       >
         <IconThumbDown aria-hidden className="size-4" />
       </button>
+    </div>
+  );
+}
+
+/**
+ * G32: speak the last answer aloud through the deployment's TTS provider. Shown only when the
+ * deployment has speech configured (`tts` capability), so a deployment without it never offers
+ * a button that answers 503. Its own tiny state: idle -> speaking -> idle/error.
+ */
+function SpeakAnswer({ text }: { text: string }) {
+  const [state, setState] = useState<"idle" | "speaking" | "error">("idle");
+  const buttonClassName =
+    "grid size-7 place-items-center rounded-full text-muted-foreground transition-colors hover:bg-foreground/5 hover:text-foreground focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50";
+  return (
+    <div className="flex items-center gap-1">
+      <button
+        aria-label={
+          state === "speaking"
+            ? "Stop speaking this answer"
+            : "Speak this answer"
+        }
+        aria-pressed={state === "speaking"}
+        className={buttonClassName}
+        data-testid="transcript-speak"
+        onClick={() => {
+          if (state === "speaking") {
+            stopSpeaking();
+            setState("idle");
+            return;
+          }
+          setState("speaking");
+          void speakReply(text)
+            .then(() => setState("idle"))
+            .catch(() => setState("error"));
+        }}
+        type="button"
+      >
+        <IconVolume aria-hidden className="size-4" />
+      </button>
+      {state === "error" ? (
+        <span className="text-destructive text-xs" role="alert">
+          Could not speak that reply.
+        </span>
+      ) : null}
     </div>
   );
 }
@@ -1114,6 +1172,26 @@ function SentAttachmentTile({ attachment }: { attachment: SentAttachment }) {
     );
   }
 
+  /*
+   * G33: a sent video draws as a native player (controls, preload metadata, inline). The tile is
+   * wider than an image tile so the player's controls are usable; it is the same servable-url
+   * gate and the same unavailable branch above as every other attachment.
+   */
+  if (modality === "video") {
+    return (
+      // biome-ignore lint/a11y/useMediaCaption: user-attached video has no caption track; the label names it
+      <video
+        aria-label={filename ? `Video: ${filename}` : "Video attachment"}
+        className="max-h-56 w-72 rounded-xl bg-black"
+        controls
+        onError={() => setFailedToLoad(true)}
+        playsInline
+        preload="metadata"
+        src={url}
+      />
+    );
+  }
+
   return (
     <AttachmentLightbox filename={filename} url={url}>
       <img
@@ -1366,6 +1444,9 @@ const TranscriptToolCall = memo(function TranscriptToolCall({
   result?: string;
 }) {
   const renderToolCall = useRenderToolCall();
+  // G22: the conversation this transcript is in, so a renderer that saves a page
+  // (the review card) knows which thread's decide endpoint to call.
+  const chatThreadId = useCopilotChatConfiguration()?.threadId;
   const toolCall = useMemo(
     () => ({
       id: toolCallId,
@@ -1374,6 +1455,37 @@ const TranscriptToolCall = memo(function TranscriptToolCall({
     }),
     [toolCallId, name, args],
   );
+
+  // A page draft offered for review opens in the page <-> thread drawer, the same
+  // drawer the page editor uses; the drawer's card is the one that approves and saves
+  // the draft. A partially streamed argument object is not a draft yet and falls
+  // through to the registered renderer or the plain tool line.
+  if (name === "review_space_page" && chatThreadId) {
+    let given: Record<string, unknown> | undefined;
+    try {
+      const parsed = JSON.parse(args) as unknown;
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed))
+        given = parsed as Record<string, unknown>;
+    } catch {
+      // Not valid JSON yet.
+    }
+    const draft = reviewDraftFrom(given);
+    if (draft) {
+      return (
+        <Arriving delay={delay}>
+          <ToolRenderBoundary name={name}>
+            <ReviewDraftDrawer
+              draft={draft}
+              toolCallId={toolCallId}
+              threadId={chatThreadId}
+              pending={result === undefined}
+              decided={result !== undefined}
+            />
+          </ToolRenderBoundary>
+        </Arriving>
+      );
+    }
+  }
 
   const drawn = renderToolCall({
     toolCall,
@@ -1406,6 +1518,41 @@ const TranscriptToolCall = memo(function TranscriptToolCall({
     </Arriving>
   );
 });
+
+/**
+ * A `review_space_page` draft in the transcript (G22): a line naming the draft whose
+ * conversation drawer holds the review card that approves it. The drawer is the same
+ * `PageConversationDrawer` the page editor uses, so a draft is reviewed and saved from
+ * one place whether the page was opened or not.
+ */
+function ReviewDraftDrawer({
+  draft,
+  threadId,
+  toolCallId,
+  pending,
+  decided,
+}: {
+  draft: { title: string; content: string; spaceId: string };
+  threadId: string;
+  toolCallId: string;
+  pending: boolean;
+  decided: boolean;
+}) {
+  return (
+    <PageConversationDrawer
+      pageId={`draft:${toolCallId}`}
+      title={draft.title}
+      threadId={threadId}
+    >
+      <PageReviewCard
+        decided={!pending || decided}
+        draft={draft}
+        threadId={threadId}
+        toolCallId={toolCallId}
+      />
+    </PageConversationDrawer>
+  );
+}
 
 /**
  * A tool the runtime executed, drawn for the person watching.
@@ -1573,6 +1720,7 @@ function useSmoothSendScroll(
 export function ChatTranscript({
   busy = false,
   commandNames = "",
+  feedbackContext,
   messages,
   onRemoveQueued,
   queued = EMPTY_QUEUE,
@@ -1659,13 +1807,50 @@ export function ChatTranscript({
    * one whose answer is no longer the last — simply does not display, so a new turn clears the
    * row without an effect. See `TurnFeedback` for why this never leaves the browser.
    */
-  const lastAnswerId =
-    items.findLast((item) => item.kind === "text" && item.role === "assistant")
-      ?.id ?? null;
+  const lastAnswer = items.findLast(
+    (item) => item.kind === "text" && item.role === "assistant",
+  );
+  const lastAnswerId = lastAnswer?.id ?? null;
+  const lastAnswerText =
+    lastAnswer && lastAnswer.kind === "text" ? lastAnswer.text : "";
+  // G32: read the capability from the shared query cache rather than a hook, so a transcript
+  // rendered without a QueryClientProvider (tests, embedded surfaces) never throws; the app's
+  // own chat screen has fetched `/api/capabilities` already, so the cached answer is present.
+  const ttsAvailable =
+    queryClient.getQueryData<{ tts?: boolean }>(
+      deploymentCapabilitiesQueryOptions().queryKey,
+    )?.tts === true;
   const [vote, setVote] = useState<{
     answerId: string;
     choice: "up" | "down";
   } | null>(null);
+
+  /*
+   * G42: persist the vote when the caller gave the conversation's context. The server route
+   * upserts on `(owner, messageId)`, so a changed vote replaces the old one; the optimistic state
+   * above is what the drawing follows, and a failed write leaves the local acknowledgement in
+   * place without throwing into the transcript.
+   */
+  const castVote = (choice: "up" | "down") => {
+    if (!lastAnswerId) return;
+    setVote({ answerId: lastAnswerId, choice });
+    if (!feedbackContext) return;
+    void fetch("/api/turn-feedback", {
+      method: "POST",
+      credentials: "include",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        messageId: lastAnswerId,
+        vote: choice,
+        ...(feedbackContext.agentId
+          ? { agentId: feedbackContext.agentId }
+          : {}),
+        ...(feedbackContext.threadId
+          ? { threadId: feedbackContext.threadId }
+          : {}),
+      }),
+    }).catch(() => undefined);
+  };
 
   return (
     <MessageScrollerProvider autoScroll scrollPreviousItemPeek={48}>
@@ -1750,12 +1935,15 @@ export function ChatTranscript({
                * drawing under a queued line.
                */}
               {!busy && lastAnswerId !== null ? (
-                <TurnFeedback
-                  onVote={(choice) =>
-                    setVote({ answerId: lastAnswerId, choice })
-                  }
-                  voted={vote?.answerId === lastAnswerId}
-                />
+                <div className="flex items-center gap-2">
+                  <TurnFeedback
+                    onVote={castVote}
+                    voted={vote?.answerId === lastAnswerId}
+                  />
+                  {ttsAvailable && lastAnswerText ? (
+                    <SpeakAnswer text={lastAnswerText} />
+                  ) : null}
+                </div>
               ) : null}
             </div>
             {items.length === 0 && restoring ? <RestoringTranscript /> : null}
