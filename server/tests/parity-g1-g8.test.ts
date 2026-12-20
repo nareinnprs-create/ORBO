@@ -173,12 +173,15 @@ function memoryLedger(): TaskLedger {
 
 function memoryPlanStore(): PlanStore {
   const rows = new Map<string, PlanRunRecord>();
+  const owners = new Map<string, string>();
   return {
     async create(input) {
       const record: PlanRunRecord = {
         id: `plan_${rows.size + 1}`,
         taskId: input.taskId ?? null,
         mode: input.mode,
+        source: input.source ?? "api",
+        threadId: input.threadId ?? null,
         condition: input.condition ?? null,
         status: input.status ?? "open",
         iterations: 0,
@@ -188,7 +191,20 @@ function memoryPlanStore(): PlanStore {
         updatedAt: new Date().toISOString(),
       };
       rows.set(record.id, record);
+      owners.set(record.id, input.ownerUserId);
       return record;
+    },
+    async planModeForThread(ownerUserId, threadId) {
+      return (
+        [...rows.values()].find(
+          (row) =>
+            owners.get(row.id) === ownerUserId &&
+            row.mode === "plan" &&
+            row.source === "chat" &&
+            row.threadId === threadId &&
+            (row.status === "open" || row.status === "running"),
+        ) ?? null
+      );
     },
     async get(_ownerUserId, id) {
       const row = rows.get(id);
@@ -204,6 +220,7 @@ function memoryPlanStore(): PlanStore {
       return row;
     },
     async remove(_ownerUserId, id) {
+      owners.delete(id);
       return rows.delete(id);
     },
   };

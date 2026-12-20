@@ -16,6 +16,7 @@ import { api, type Conversation, type TranscriptMessage } from "../src/api";
 import {
   attachmentsSupported,
   createNativePicker,
+  messageBody,
   readClipboard,
   uploadToChannel,
 } from "../src/attachments";
@@ -28,6 +29,7 @@ import {
 } from "../src/dictation";
 import { card, colors, useAction } from "../src/ui";
 import { useLoad } from "../src/use-load";
+import { voiceSupported } from "../src/voice";
 export default function ConversationScreen() {
   const {
     channelId,
@@ -126,6 +128,8 @@ export default function ConversationScreen() {
       }),
   );
   const canDictate = dictationSupported();
+  // G44 (F4): live voice calls need the native audio module (false in Expo Go).
+  const canCall = voiceSupported();
   useEffect(() => {
     const unsubscribe = dictationSession.subscribe(() => {
       setDictation(dictationSession.getSnapshot());
@@ -208,18 +212,21 @@ export default function ConversationScreen() {
     }
   }
   async function send() {
-    const attachmentLine = staged
-      .map((file) => `[${file.name}](${file.url})`)
-      .join(" ");
-    const bodyText = [text.trim(), attachmentLine].filter(Boolean).join("\n");
-    if (!bodyText || !agentId || sending) return;
+    // G43 (F1): the typed text plus structured attachment references (staged ids), which the
+    // delivery route resolves to AttachmentParts for the Bot's turn — no markdown-link shortcut.
+    const body = messageBody(
+      text,
+      staged.map((file) => file.id),
+    );
+    if ((!body.text && !body.attachmentIds?.length) || !agentId || sending)
+      return;
     setSending(true);
     setError("");
     const externalId = Crypto.randomUUID();
     try {
       await api(
         `/api/delivery/conversations/${encodeURIComponent(channelId)}/messages`,
-        { method: "POST", body: { agentId, text: bodyText, externalId } },
+        { method: "POST", body: { agentId, ...body, externalId } },
       );
       setText("");
       setStaged([]);
@@ -454,6 +461,18 @@ export default function ConversationScreen() {
             void paste();
           }}
         />
+        {canCall ? (
+          <Button
+            title="Call"
+            disabled={!conversation?.active || sending}
+            onPress={() =>
+              router.push({
+                pathname: "/voice",
+                params: { channelId },
+              })
+            }
+          />
+        ) : null}
       </View>
       {canDictate ? (
         <View style={{ flexDirection: "row", gap: 8, alignItems: "center" }}>
@@ -500,7 +519,12 @@ export default function ConversationScreen() {
       ) : null}
       <Button
         title={sending ? "Sending…" : "Send"}
-        disabled={!conversation?.active || !agentId || !text.trim() || sending}
+        disabled={
+          !conversation?.active ||
+          !agentId ||
+          (!text.trim() && staged.length === 0) ||
+          sending
+        }
         onPress={() => {
           void send();
         }}

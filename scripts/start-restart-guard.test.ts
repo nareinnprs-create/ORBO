@@ -1,5 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import { chmod, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -37,9 +44,8 @@ async function runStartWithStaleServerProbe(
     unavailableHealthPorts = [],
   }: Run = {},
 ) {
-  const root =
-    await Bun.$`mktemp -d ${tmpdir()}/orbo-start-guard-XXXXXX`.text();
-  const directory = root.trim();
+  // node:fs rather than the shell's mktemp: there is no mktemp.exe on Windows.
+  const directory = await mkdtemp(join(tmpdir(), "orbo-start-guard-"));
   const fakeBin = join(directory, "bin");
   const scripts = join(directory, "scripts");
   const logPath = join(directory, "pkill.log");
@@ -185,7 +191,14 @@ exit 0
   }
 }
 
-describe("start.sh server restart guard", () => {
+// scripts/start.sh is a POSIX bash script; running it needs bash on PATH, which GitHub's Windows
+// runners do not carry (the inbox bash.exe is a WSL stub). POSIX platforms run the whole file.
+const posixOnly =
+  process.platform === "win32"
+    ? "POSIX bash script: start.sh needs bash, absent on Windows CI runners"
+    : false;
+
+describe.skipIf(posixOnly)("start.sh server restart guard", () => {
   test.each([401, 404] as const)(
     "stops both current and legacy server launch patterns after handoff probe %s",
     async (status) => {
@@ -205,7 +218,7 @@ describe("start.sh server restart guard", () => {
   );
 });
 
-describe("start.sh runtime health", () => {
+describe.skipIf(posixOnly)("start.sh runtime health", () => {
   /**
    * THE LICENCE IS CHECKED WITHOUT PYTHON.
    *
@@ -227,7 +240,7 @@ describe("start.sh runtime health", () => {
   });
 });
 
-describe("start.sh under the wrong shell", () => {
+describe.skipIf(posixOnly)("start.sh under the wrong shell", () => {
   /**
    * THE WRONG INVOCATION SAYS SO, AND SAYING NOTHING IS THE DEFECT.
    *
@@ -254,7 +267,7 @@ describe("start.sh under the wrong shell", () => {
   });
 });
 
-describe("start.sh settings with no line in .env", () => {
+describe.skipIf(posixOnly)("start.sh settings with no line in .env", () => {
   /**
    * A KEY THIS SCRIPT HAS A DEFAULT FOR IS ALLOWED TO BE ABSENT, WHICH IS WHAT THE DEFAULT IS FOR.
    *
@@ -297,7 +310,7 @@ describe("start.sh settings with no line in .env", () => {
   });
 });
 
-describe("start.sh one computer each", () => {
+describe.skipIf(posixOnly)("start.sh one computer each", () => {
   /**
    * `ORBO_ONE_COMPUTER_EACH=false` IN `.env` TURNS THE SUPERVISOR OFF, AS THE DOCS SAY.
    *
@@ -350,7 +363,7 @@ describe("start.sh one computer each", () => {
   });
 });
 
-describe("start.sh selected provider services", () => {
+describe.skipIf(posixOnly)("start.sh selected provider services", () => {
   test.each([".env", "process environment"])(
     "an Anthropic-only %s selection starts the managed Bot without the OpenAI-only sample",
     async (source) => {

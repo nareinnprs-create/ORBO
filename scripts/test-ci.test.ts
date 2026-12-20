@@ -87,15 +87,25 @@ test("preserves the child stderr tail before returning the child status", async 
   expect(child.exitCode).toBe(7);
   expect(child.stdout).toBe("");
   expect(child.stderr).toContain(expectedTail);
+}, 30_000);
 
-  const fixedWrapper = await runBunThroughLogPipe(
-    directory,
-    join(import.meta.dir, "test-ci.ts"),
-  );
-  expect(fixedWrapper.exitCode).toBe(7);
-  expect(fixedWrapper.stderr).toBe("");
-  expect(fixedWrapper.stdout).toContain(expectedTail);
-  expect(fixedWrapper.stdout).toContain(
-    'error: script "test" exited with code 7',
-  );
-});
+// The log-pipe wrapper is `bash -o pipefail | cat`, a POSIX shell pipeline; Windows CI runners have
+// no bash on PATH. The script under test (test-ci.ts) is still exercised by the direct run above,
+// which needs no shell.
+test.skipIf(process.platform === "win32")(
+  "the log pipe preserves the child stderr tail before returning the child status",
+  async () => {
+    const directory = await createProjectWithFailingTest();
+    const fixedWrapper = await runBunThroughLogPipe(
+      directory,
+      join(import.meta.dir, "test-ci.ts"),
+    );
+    expect(fixedWrapper.exitCode).toBe(7);
+    expect(fixedWrapper.stderr).toBe("");
+    expect(fixedWrapper.stdout).toContain(expectedTail);
+    expect(fixedWrapper.stdout).toContain(
+      'error: script "test" exited with code 7',
+    );
+  },
+  30_000,
+);

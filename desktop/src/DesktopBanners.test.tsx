@@ -6,6 +6,7 @@ import {
   DegradedBanner,
   readAnnouncements,
   readHealth,
+  UpdateBanner,
 } from "./DesktopBanners";
 
 /**
@@ -117,4 +118,38 @@ test("readAnnouncements tolerates a failed read", async () => {
   } finally {
     global.fetch = original;
   }
+});
+
+test("the update banner is silent when disabled and names the version when an update is available", () => {
+  const hidden = render(
+    <UpdateBanner state={{ phase: "disabled", version: null, error: null }} />,
+  );
+  expect(hidden.queryByTestId("desktop-update-banner")).toBeNull();
+  cleanup();
+  const available = render(
+    <UpdateBanner
+      state={{ phase: "available", version: "0.2.0", error: null }}
+    />,
+  );
+  expect(available.getByRole("status").textContent).toContain(
+    "ORBO 0.2.0 is available",
+  );
+  cleanup();
+  const ready = render(
+    <UpdateBanner state={{ phase: "ready", version: "0.2.0", error: null }} />,
+  );
+  expect(ready.getByRole("status").textContent).toContain("ready to install");
+  cleanup();
+  let checked = 0;
+  const failed = render(
+    <UpdateBanner
+      state={{ phase: "failed", version: null, error: "HTTP 503" }}
+      onCheck={() => {
+        checked += 1;
+      }}
+    />,
+  );
+  expect(failed.getByRole("alert").textContent).toContain("HTTP 503");
+  fireEvent.click(failed.getByRole("button", { name: "Try again" }));
+  expect(checked).toBe(1);
 });

@@ -14,8 +14,11 @@ import { and, desc, eq, sql } from "drizzle-orm";
 import { Hono, type MiddlewareHandler } from "hono";
 import { bodyLimit } from "hono/body-limit";
 
+import type { EnterpriseSettingsStore } from "../admin/enterprise-store";
 import type { BotAccessCheck } from "../agents/profile-policy";
+import type { AuditStore } from "../audit";
 import type { AppVariables } from "../auth/guards";
+import { allowServiceAccount } from "../auth/service-account";
 import type { Database } from "../db/client";
 import { tasks } from "../db/schema/work";
 import type { WorkQueue } from "./queue";
@@ -187,9 +190,29 @@ function parseReceiptDetail(
 export function createResearchRoutes(
   deps: Omit<ResearchRoutesDeps, "requireUser">,
   requireUser: MiddlewareHandler<{ Variables: AppVariables }>,
+  /**
+   * G38: accept a `research`-scoped service-account token as well as a signed-in person. The
+   * service account's actor id is `service-account:<id>`, so its tasks are scoped to it and every
+   * request carries its audit row.
+   */
+  serviceAccounts?: {
+    settings: EnterpriseSettingsStore;
+    auditStore?: AuditStore;
+  },
 ) {
   const routes = new Hono<{ Variables: AppVariables }>();
-  routes.use("*", requireUser, bodyLimit({ maxSize: 16_384 }));
+  routes.use(
+    "*",
+    serviceAccounts
+      ? allowServiceAccount(
+          serviceAccounts.settings,
+          requireUser,
+          "research",
+          serviceAccounts.auditStore,
+        )
+      : requireUser,
+    bodyLimit({ maxSize: 16_384 }),
+  );
   routes.onError((error, context) => {
     if (error instanceof ResearchRequestError)
       return context.json({ error: error.message }, error.status);

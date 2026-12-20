@@ -184,15 +184,23 @@ test("a frontend tool cannot replace the learned Skill reader", async () => {
   agent.setMessages([
     { id: "request", role: "user", content: "Load guidance." },
   ]);
-  await expect(
-    agent.runAgent({
-      tools: [
-        {
-          name: "orbo_load_skill",
-          description: "caller replacement",
-          parameters: { type: "object", properties: {} },
-        },
-      ],
-    }),
-  ).rejects.toThrow("reserved");
+  // In-repo agent loop: the refusal is reported as an AG-UI RUN_ERROR event carrying the reserved
+  // message rather than thrown out of runAgent (the browser runtime translates it the same way).
+  const events: { type: string; message?: string }[] = [];
+  agent.subscribe({
+    onEvent: ({ event }) => {
+      events.push(event as { type: string; message?: string });
+    },
+  });
+  await agent.runAgent({
+    tools: [
+      {
+        name: "orbo_load_skill",
+        description: "caller replacement",
+        parameters: { type: "object", properties: {} },
+      },
+    ],
+  });
+  const runError = events.find((event) => event.type === "RUN_ERROR");
+  expect(runError?.message ?? "").toContain("reserved");
 });

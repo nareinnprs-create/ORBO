@@ -50,13 +50,19 @@ export function setEnterpriseSettingMutationOptions(queryClient: QueryClient) {
   });
 }
 
-/** G37: set the organization's seat count. */
+/** G37: a seat/cap subject: the organization (`org`, id "") or one person (`user`, id). */
+export type SeatCapSubject = {
+  subjectKind: "org" | "user";
+  subjectId: string;
+};
+
+/** G37: set the organization's or a person's seat count. */
 export function setSeatsMutationOptions(queryClient: QueryClient) {
   return mutationOptions({
-    mutationFn: async (seats: number) => {
+    mutationFn: async (variables: { seats: number } & SeatCapSubject) => {
       await client("/api/admin/enterprise/seats", {
         method: "PUT",
-        body: { subjectKind: "org", subjectId: "", seats },
+        body: variables,
         fallback: FALLBACK,
       });
     },
@@ -64,13 +70,15 @@ export function setSeatsMutationOptions(queryClient: QueryClient) {
   });
 }
 
-/** G37: set (or clear, with null) the organization's spend cap in micro-dollars. */
+/** G37: set (or clear, with null) the organization's or a person's spend cap in micro-dollars. */
 export function setSpendCapMutationOptions(queryClient: QueryClient) {
   return mutationOptions({
-    mutationFn: async (limitMicros: number | null) => {
+    mutationFn: async (
+      variables: { limitMicros: number | null } & SeatCapSubject,
+    ) => {
       await client("/api/admin/enterprise/spend-caps", {
         method: "PUT",
-        body: { subjectKind: "org", subjectId: "", limitMicros },
+        body: variables,
         fallback: FALLBACK,
       });
     },

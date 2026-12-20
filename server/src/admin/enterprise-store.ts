@@ -44,10 +44,18 @@ export type ServiceAccount = {
   createdAt: string;
 };
 
+/**
+ * What a service account token may do. `read`/`write`/`bots`/`admin` predate the G38 extension;
+ * `research` lets it call the research API (`/api/research`), and `tools` lets it call the agent
+ * tool-callback route (`/api/agent-tools/call`) on behalf of a signed run. Each route checks the
+ * one scope it needs, never a person's role.
+ */
 export const SERVICE_ACCOUNT_SCOPES = [
   "read",
   "write",
   "bots",
+  "research",
+  "tools",
   "admin",
 ] as const;
 export type ServiceAccountScope = (typeof SERVICE_ACCOUNT_SCOPES)[number];

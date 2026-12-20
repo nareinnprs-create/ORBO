@@ -1,3 +1,4 @@
+import { createHmac } from "node:crypto";
 import { drizzleAdapter } from "@better-auth/drizzle-adapter";
 import { electron } from "@better-auth/electron";
 import { expo } from "@better-auth/expo";
@@ -182,6 +183,103 @@ export function sessionOptions(config: DeploymentConfig) {
     ...(config.session.updateAgeSeconds !== undefined
       ? { updateAge: config.session.updateAgeSeconds }
       : {}),
+  };
+}
+
+/**
+ * The session-issuer seam a verified passkey assertion hands to (G39): `completeSignIn` mints a
+ * Better Auth session for an already-proved user and returns the signed session cookie plus the
+ * session as JSON, or null when the auth layer cannot issue one. Kept separate from the Hono
+ * `AuthService` (which only reads sessions) so tests can replace it without a database.
+ */
+export type PasskeySessionIssuer = (input: {
+  userId: string;
+  request: Request;
+}) => Promise<{
+  session: Record<string, unknown>;
+  user: Record<string, unknown>;
+  setCookie: string;
+} | null>;
+
+/**
+ * Serialize a signed session cookie in Better Auth's own format: `value.signature` (HMAC-SHA256 of
+ * the token with the deployment secret, standard base64), URL-encoded, with the cookie attributes
+ * Better Auth's `setSessionCookie` writes. `getSession` verifies the same signature.
+ */
+function signedSessionCookie(
+  name: string,
+  token: string,
+  secret: string,
+  attributes: {
+    httpOnly?: boolean;
+    sameSite?: string | boolean;
+    path?: string;
+    secure?: boolean;
+    maxAge?: number;
+    domain?: string;
+  },
+): string {
+  const signature = createHmac("sha256", secret).update(token).digest("base64");
+  const value = encodeURIComponent(`${token}.${signature}`);
+  const parts = [`${name}=${value}`];
+  if (attributes.maxAge !== undefined)
+    parts.push(`Max-Age=${attributes.maxAge}`);
+  if (attributes.domain) parts.push(`Domain=${attributes.domain}`);
+  parts.push(`Path=${attributes.path ?? "/"}`);
+  if (attributes.httpOnly !== false) parts.push("HttpOnly");
+  if (attributes.secure) parts.push("Secure");
+  if (attributes.sameSite === true || attributes.sameSite === undefined)
+    parts.push("SameSite=Lax");
+  else if (typeof attributes.sameSite === "string") {
+    const normalized = attributes.sameSite.toLowerCase();
+    parts.push(
+      `SameSite=${normalized[0]?.toUpperCase()}${normalized.slice(1)}`,
+    );
+  }
+  return parts.join("; ");
+}
+
+/**
+ * Issue a Better Auth session for a user who has just proved possession of a registered passkey.
+ *
+ * Uses Better Auth's own `internalAdapter.createSession` (so the session row, expiry and the
+ * session.create hooks that enforce the deny list, domain list and join policy all run) and its
+ * signed session cookie format. The cookie is returned rather than written, so the caller (a Hono
+ * route) can attach it to its response.
+ */
+export function createPasskeySessionIssuer(
+  auth: ReturnType<typeof createAuth>,
+): PasskeySessionIssuer {
+  return async ({ userId }) => {
+    const context = await auth.$context;
+    const created = await context.internalAdapter.createSession(userId, false);
+    if (!created) return null;
+    const token = created.token;
+    const expiresAt =
+      created.expiresAt instanceof Date
+        ? created.expiresAt
+        : new Date(created.expiresAt);
+    const user = await context.internalAdapter.findUserById(userId);
+    if (!user) return null;
+    const setCookie = signedSessionCookie(
+      context.authCookies.sessionToken.name,
+      token,
+      context.secret,
+      {
+        ...context.authCookies.sessionToken.attributes,
+        maxAge: context.sessionConfig.expiresIn,
+      },
+    );
+    return {
+      session: {
+        id: created.id,
+        token,
+        userId: created.userId,
+        expiresAt: expiresAt.toISOString(),
+      },
+      user: { id: user.id, email: user.email, name: user.name ?? null },
+      setCookie,
+    };
   };
 }
 

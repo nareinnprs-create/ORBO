@@ -4,6 +4,10 @@ What changed, for somebody running ORBO and deciding whether to upgrade.
 ORBO's release notes live in the root `CHANGELOG.md`: it is the release
 source, and the Create release PR workflow promotes its `## Unreleased
 
+### Cross-OS CI and remaining-gap closure
+
+CI now runs the full suite on Linux, Windows, Intel macOS and Apple silicon; the desktop workflow builds a native dmg per Mac architecture. Model routing and cost limits, workflow runs with hooks, /goal and /plan chat commands, bound subagent/worktree runners, real WebAuthn passkeys with session issuance, enforced spend caps, service-account research/tool scopes, desktop idle auto-update, mobile voice and structured attachments, the iMessage desktop bridge, the full A2UI catalog, and a mock-provider live harness (10 scenarios) all land.
+
 ### G-parity wave (G1-G48)
 
 Agent core: /plan + /goal judge loops, subagents with messaging and budgets, git-worktree runs and resume-by-session, dashboard concurrency caps with mid-run interject and context compaction, per-task model routing with fallback chains and cost limits, workflows and timed hooks, a side-question agent, and run traces that can be replayed from the audit trail and task ledger.

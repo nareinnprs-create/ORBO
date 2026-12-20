@@ -15,7 +15,7 @@ import { recordAuditEvent } from "../audit";
 import type { AppVariables } from "../auth/guards";
 import { agents } from "../db/schema";
 import { type Capability, capabilityRefusal } from "./capabilities";
-import { enterpriseControls } from "./controls";
+import { enterpriseControls, spendCapStatus } from "./controls";
 
 type Ctx = Context<{ Variables: AppVariables }>;
 
@@ -310,6 +310,53 @@ async function governRun(
           }),
         ),
       );
+
+  /*
+   * G37 spend caps: a person at or over their cap (their own, the organization's, or a trial's
+   * ceiling) is refused before the run starts, with a sentence naming the cap and an audit row.
+   * The cap is read fresh on every run, so raising it applies to the next run without a restart.
+   */
+  const spend = await spendCapStatus(controls, actor.id).catch((error) => {
+    console.error(
+      JSON.stringify({
+        type: "spend-cap-check-failed",
+        agentId,
+        error: String(error),
+      }),
+    );
+    return null;
+  });
+  if (spend === null) {
+    return context.json(
+      {
+        error:
+          "This deployment's spend cap could not be checked, so the run was not started.",
+      },
+      503,
+    );
+  }
+  if (spend.exceeded) {
+    await recordAuditEvent(controls.deps.auditStore, {
+      eventType: "model.refused",
+      targetType: "agent",
+      targetId: agentId,
+      actorUserId: actor.id,
+      payload: {
+        reason: "spend_cap",
+        capMicros: spend.capMicros,
+        spentMicros: spend.spentMicros,
+      },
+    }).catch(() => undefined);
+    return context.json(
+      {
+        error:
+          spend.message ??
+          "Your usage has reached this deployment's spend cap.",
+        reason: "spend_cap",
+      },
+      403,
+    );
+  }
 
   if (configured && !isAllowed(configured)) {
     await record(configured, "configured", false);

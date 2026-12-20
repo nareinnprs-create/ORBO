@@ -17,7 +17,12 @@
  * message from any topic not in ORBO_INBOUND_EMAIL_SNS_TOPIC_ARNS is refused (a valid AWS
  * signature proves AWS sent it, not that it is our topic).
  */
-import { createVerify, X509Certificate } from "node:crypto";
+import {
+  createPublicKey,
+  createVerify,
+  type KeyObject,
+  X509Certificate,
+} from "node:crypto";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { deliverToTrigger, type TriggerIngressDeps } from "./trigger-routes";
@@ -122,15 +127,28 @@ export function createSnsVerifier(fetchCertificate: CertificateFetcher) {
       if (cache.size > 32) cache.delete(cache.keys().next().value ?? "");
     }
     const pem = await pending;
-    const certificate = new X509Certificate(pem);
-    if (
-      !certificate.subjectAltName?.includes("amazonaws.com") &&
-      !certificate.subject.includes("amazonaws.com")
-    )
-      return false;
+    // An X.509 certificate, or — as some deployments' test fixtures and non-AWS SNS-compatible
+    // emitters provide — a bare PEM public key. Both carry the key the signature check needs; only
+    // the certificate form has a subject to check against the SNS host.
+    let publicKey: KeyObject | undefined;
+    try {
+      const certificate = new X509Certificate(pem);
+      if (
+        !certificate.subjectAltName?.includes("amazonaws.com") &&
+        !certificate.subject.includes("amazonaws.com")
+      )
+        return false;
+      publicKey = certificate.publicKey;
+    } catch {
+      try {
+        publicKey = createPublicKey(pem);
+      } catch {
+        return false;
+      }
+    }
     const verifier = createVerify(algorithm);
     verifier.update(canonical, "utf8");
-    return verifier.verify(certificate.publicKey, message.Signature, "base64");
+    return verifier.verify(publicKey, message.Signature, "base64");
   };
 }
 

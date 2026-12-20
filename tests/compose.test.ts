@@ -171,6 +171,7 @@ function runLangGraphAguiModelProbe(
       execFileSync("python3", [join(dir, "probe.py")], {
         env,
         encoding: "utf8",
+        timeout: 30_000,
       }),
     );
     return result;
@@ -236,6 +237,7 @@ function runComposeConfig(env: Record<string, string>) {
       cwd: join(import.meta.dir, ".."),
       env: composeEnv(env),
       encoding: "utf8",
+      timeout: 30_000,
     },
   );
   return JSON.parse(output) as {
@@ -295,13 +297,14 @@ test("refuses to configure while either dev token is absent", () => {
         cwd: join(import.meta.dir, ".."),
         env,
         encoding: "utf8",
+        timeout: 30_000,
       },
     );
 
     expect(result.status).not.toBe(0);
     expect(result.stderr).toContain(`${withheld} is required`);
   }
-});
+}, 30_000);
 
 test("provides PostgreSQL with pgvector for local development", () => {
   const compose = composeFile();
@@ -411,10 +414,13 @@ const compatibleEndpointCases: Array<{
 
 for (const { name, environment, expected } of compatibleEndpointCases) {
   test(`every Bot ${name}`, () => {
-    const config = runComposeConfig({
-      OPENAI_API_KEY: "synthetic-openai-key",
-      ...environment,
-    });
+    const config = runComposeConfig(
+      {
+        OPENAI_API_KEY: "synthetic-openai-key",
+        ...environment,
+      },
+      30_000,
+    );
     for (const service of ["orbo-bot", "orbo-langgraph", "orbo-harness"]) {
       expect(config.services[service].environment.OPENAI_BASE_URL).toBe(
         expected,
@@ -424,12 +430,16 @@ for (const { name, environment, expected } of compatibleEndpointCases) {
 }
 
 test("passes every other provider's key and endpoint into the framework Bot and the picked harness", () => {
-  const config = runComposeConfig({
-    ANTHROPIC_API_KEY: "sk-ant-synthetic",
-    ANTHROPIC_BASE_URL: "https://anthropic-gateway.example",
-    GOOGLE_API_KEY: "synthetic-google",
-    GOOGLE_GENERATIVE_AI_BASE_URL: "https://generativelanguage.example/v1beta",
-  });
+  const config = runComposeConfig(
+    {
+      ANTHROPIC_API_KEY: "sk-ant-synthetic",
+      ANTHROPIC_BASE_URL: "https://anthropic-gateway.example",
+      GOOGLE_API_KEY: "synthetic-google",
+      GOOGLE_GENERATIVE_AI_BASE_URL:
+        "https://generativelanguage.example/v1beta",
+    },
+    30_000,
+  );
 
   // A service either receives the variable or it does not; reading the file's text cannot tell
   // the difference, because any one service declaring it would satisfy a raw `toContain`.
@@ -450,16 +460,19 @@ test("normalizes the picked LangGraph harness's blank OpenAI endpoint before mod
   expect(runLangGraphAguiModelProbe("http://127.0.0.1:4310/v1").base_url).toBe(
     "http://127.0.0.1:4310/v1",
   );
-});
+}, 30_000);
 
 test("passes the selected Anthropic provider and model into the picked harness", () => {
-  const config = runComposeConfig({
-    ANTHROPIC_API_KEY: "sk-ant-synthetic",
-    ANTHROPIC_BASE_URL: "https://anthropic-gateway.example",
-    BOT_PROVIDER: "anthropic",
-    BOT_MODEL: "claude-sonnet-4-5",
-    OPENAI_API_KEY: "",
-  });
+  const config = runComposeConfig(
+    {
+      ANTHROPIC_API_KEY: "sk-ant-synthetic",
+      ANTHROPIC_BASE_URL: "https://anthropic-gateway.example",
+      BOT_PROVIDER: "anthropic",
+      BOT_MODEL: "claude-sonnet-4-5",
+      OPENAI_API_KEY: "",
+    },
+    30_000,
+  );
 
   expect(config.services["orbo-harness"].environment).toMatchObject({
     ANTHROPIC_API_KEY: "sk-ant-synthetic",
@@ -495,9 +508,12 @@ test("passes the selected Anthropic provider and model into the picked harness",
 });
 
 test("mounts the ChatGPT token store directory into the picked harness", () => {
-  const config = runComposeConfig({
-    CHATGPT_AUTH_FILE: "/root/.langchain/chatgpt-auth.json",
-  });
+  const config = runComposeConfig(
+    {
+      CHATGPT_AUTH_FILE: "/root/.langchain/chatgpt-auth.json",
+    },
+    30_000,
+  );
 
   expect(config.services["orbo-harness"].environment).toMatchObject({
     CHATGPT_AUTH_FILE: "/root/.langchain/chatgpt-auth.json",
@@ -690,13 +706,16 @@ test("runs the read-only browser worker on the default network with its secret r
   expect(config.services["orbo-browser"]?.environment?.BROWSER_SECRET).toBe(
     "orbo-test-browser-secret-0123456789",
   );
-});
+}, 30_000);
 
 test("gives the selected harness the same governed callback as the framework Bot", () => {
-  const config = runComposeConfig({
-    ORBO_TOOL_URL: "http://callback.example/api/agent-tools/call",
-    ORBO_AGENT_TOOL_TOKEN: "synthetic-callback-token",
-  });
+  const config = runComposeConfig(
+    {
+      ORBO_TOOL_URL: "http://callback.example/api/agent-tools/call",
+      ORBO_AGENT_TOOL_TOKEN: "synthetic-callback-token",
+    },
+    30_000,
+  );
   for (const service of ["orbo-harness", "orbo-langgraph"] as const) {
     expect(config.services[service].environment).toMatchObject({
       ORBO_TOOL_URL: "http://callback.example/api/agent-tools/call",

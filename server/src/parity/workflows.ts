@@ -16,7 +16,7 @@ import type { AuditStore } from "../audit";
 import type { AppVariables } from "../auth/guards";
 import type { Database } from "../db/client";
 import { workflows } from "../db/schema/parity";
-import { audit, jsonBody, type RequireUser } from "./common";
+import { audit, failure, jsonBody, type RequireUser } from "./common";
 
 export const MAX_STEPS = 20;
 export const MAX_HOOK_TIMEOUT_MS = 120_000;
@@ -334,12 +334,155 @@ export async function runHookWithTimeout<T>(
   }
 }
 
+/**
+ * The turn runner a workflow step (or a hook action) executes through: the deployment's headless
+ * turn, given the instruction and an optional Bot to run it as. Returns the Bot's reply text.
+ */
+export type WorkflowTurnRunner = (input: {
+  ownerUserId: string;
+  agentId?: string;
+  instruction: string;
+  /** The workflow/hook the step belongs to, for the turn's audit identity. */
+  workflowSlug: string;
+  step: string;
+  signal?: AbortSignal;
+}) => Promise<string>;
+
+export type WorkflowStepOutcome = {
+  name: string;
+  status: "completed" | "failed";
+  reply?: string;
+  error?: string;
+};
+
+export type WorkflowRunResult = {
+  workflow: WorkflowRecord;
+  status: "completed" | "failed";
+  steps: WorkflowStepOutcome[];
+};
+
+export type WorkflowHookOutcome = {
+  trigger: HookDefinition["trigger"];
+  action: string;
+  status: "completed" | "failed" | "timed_out";
+  reply?: string;
+  error?: string;
+};
+
 export type WorkflowRoutesDeps = {
   store: WorkflowStore;
   auditStore?: AuditStore;
   /** The skills store definitions are mirrored into, when this deployment has one. */
   skills?: WorkflowSkillStore;
+  /** The turn runner that executes a workflow's steps and a hook's action. */
+  runTurn?: WorkflowTurnRunner;
+  /**
+   * Hooks that fire around a workflow run: a hook whose trigger is `before_run` or `after_run` is
+   * run before the first step / after the last step, inside its timeout. `store.list(owner, "hook")`
+   * when omitted.
+   */
+  hooks?: WorkflowStore;
 };
+
+/**
+ * Run a workflow's steps in order through the turn runner. Stops at the first failed step: a later
+ * step's instruction may depend on what the failed one was meant to produce.
+ */
+export async function runWorkflow(
+  workflow: WorkflowRecord,
+  ownerUserId: string,
+  runTurn: WorkflowTurnRunner,
+  signal?: AbortSignal,
+): Promise<WorkflowRunResult> {
+  if (workflow.definition.kind !== "workflow") {
+    return {
+      workflow,
+      status: "failed",
+      steps: [
+        {
+          name: "workflow",
+          status: "failed",
+          error: "That record is a hook, not a workflow.",
+        },
+      ],
+    };
+  }
+  const steps: WorkflowStepOutcome[] = [];
+  for (const step of workflow.definition.steps) {
+    if (signal?.aborted) {
+      steps.push({
+        name: step.name,
+        status: "failed",
+        error: "The workflow run was cancelled.",
+      });
+      return { workflow, status: "failed", steps };
+    }
+    try {
+      const reply = await runTurn({
+        ownerUserId,
+        ...(step.agentId ? { agentId: step.agentId } : {}),
+        instruction: step.instruction,
+        workflowSlug: workflow.slug,
+        step: step.name,
+        ...(signal ? { signal } : {}),
+      });
+      steps.push({ name: step.name, status: "completed", reply });
+    } catch (error) {
+      steps.push({
+        name: step.name,
+        status: "failed",
+        error: failure(error),
+      });
+      return { workflow, status: "failed", steps };
+    }
+  }
+  return { workflow, status: "completed", steps };
+}
+
+/**
+ * Fire every enabled hook of the given trigger, each inside its own timeout. A hook that times out
+ * is recorded as `timed_out` rather than left hanging or failing the run it fires around.
+ */
+export async function fireHooks(
+  hooks: readonly WorkflowRecord[],
+  trigger: HookDefinition["trigger"],
+  ownerUserId: string,
+  runTurn: WorkflowTurnRunner,
+): Promise<WorkflowHookOutcome[]> {
+  const outcomes: WorkflowHookOutcome[] = [];
+  for (const hook of hooks) {
+    if (hook.kind !== "hook" || hook.definition.kind !== "hook") continue;
+    if (!hook.enabled || hook.definition.hook.trigger !== trigger) continue;
+    const definition = hook.definition.hook;
+    const outcome = await runHookWithTimeout(
+      (signal) =>
+        runTurn({
+          ownerUserId,
+          instruction: definition.action,
+          workflowSlug: hook.slug,
+          step: trigger,
+          signal,
+        }),
+      definition.timeoutMs,
+    );
+    outcomes.push(
+      "value" in outcome
+        ? {
+            trigger,
+            action: definition.action,
+            status: "completed",
+            reply: outcome.value,
+          }
+        : {
+            trigger,
+            action: definition.action,
+            status: outcome.timedOut ? "timed_out" : "failed",
+            error: outcome.error,
+          },
+    );
+  }
+  return outcomes;
+}
 
 export function createWorkflowRoutes(
   deps: WorkflowRoutesDeps,
@@ -447,6 +590,64 @@ export function createWorkflowRoutes(
         return context.json({ error: error.message }, error.status);
       throw error;
     }
+  });
+
+  /**
+   * Run one workflow: its `before_run` hooks, then each step in order through the turn runner,
+   * then its `after_run` hooks. A hook is a definition record, not a step, and is refused here.
+   */
+  routes.post("/:slug/run", requireUser, async (context) => {
+    const slug = context.req.param("slug");
+    const actorId = context.var.actor.id;
+    const existing = await deps.store.bySlug(slug);
+    if (
+      !existing ||
+      (existing.ownerUserId !== null && existing.ownerUserId !== actorId)
+    ) {
+      return context.json({ error: "That workflow was not found." }, 404);
+    }
+    if (existing.kind !== "workflow") {
+      return context.json(
+        {
+          error:
+            "That record is a hook, not a workflow; hooks fire around a run.",
+        },
+        400,
+      );
+    }
+    if (!existing.enabled) {
+      return context.json(
+        { error: "That workflow is switched off. Enable it before running." },
+        409,
+      );
+    }
+    if (!deps.runTurn) {
+      return context.json(
+        {
+          error:
+            "Workflow runs are not configured on this deployment: no turn runner is bound.",
+        },
+        503,
+      );
+    }
+    const hookStore = deps.hooks ?? deps.store;
+    const hooks = await hookStore.list(actorId, "hook").catch(() => []);
+    const before = await fireHooks(hooks, "before_run", actorId, deps.runTurn);
+    const result = await runWorkflow(existing, actorId, deps.runTurn);
+    const after = await fireHooks(hooks, "after_run", actorId, deps.runTurn);
+    await audit(deps.auditStore, {
+      eventType: "configuration.changed",
+      targetType: "workflow",
+      targetId: existing.id,
+      actorUserId: actorId,
+      payload: {
+        slug: existing.slug,
+        status: result.status,
+        steps: result.steps.length,
+        hooks: [...before, ...after].length,
+      },
+    });
+    return context.json({ ...result, hooks: { before, after } }, 200);
   });
 
   routes.put("/:slug/enabled", requireUser, async (context) => {

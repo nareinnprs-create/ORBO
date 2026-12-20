@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { type Context, Hono, type MiddlewareHandler } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
+import { MAX_ATTACHMENTS_PER_MESSAGE } from "../../../shared/attachments";
 import type { AppVariables } from "../auth/guards";
 import { createOrboTagTransport, type OrboTagTransport } from "./orbo-tag";
 import {
@@ -89,6 +90,16 @@ export function createDeliveryRoutes(deps: {
   pushProjectId?: string;
   /** G30: the sender the scheduled-Slack route asks for `chat.scheduleMessage`. */
   slackSender?: import("../sends/slack").SlackSender;
+  /**
+   * Resolve staged attachment ids on a native mobile message to `AttachmentPart`s for the turn
+   * path. Must be scoped to the actor and the conversation's thread (the same membership rule
+   * `loadAttachmentForTurn` applies) and return null if any id is not the actor's to send here.
+   */
+  resolveAttachments?: (
+    actorId: string,
+    threadId: string,
+    ids: string[],
+  ) => Promise<import("../../../shared/attachments").AttachmentPart[] | null>;
 }) {
   const routes = new Hono<{ Variables: AppVariables }>();
   routes.use("*", deps.requireUser, bodyLimit({ maxSize: 64 * 1024 }));
@@ -249,16 +260,59 @@ export function createDeliveryRoutes(deps: {
     const input = z
       .strictObject({
         agentId: z.string().min(1),
-        text: z.string().trim().min(1).max(16_000),
+        // A message carries text, structured attachment references, or both. Attachment refs are
+        // staged upload ids; the route resolves them to `AttachmentPart`s the turn path inlines.
+        text: z.string().trim().max(16_000).optional(),
+        attachmentIds: z
+          .array(z.string().min(1).max(200))
+          .max(MAX_ATTACHMENTS_PER_MESSAGE)
+          .optional(),
         externalId: z.string().uuid().default(randomUUID),
       })
+      .refine(
+        (value) =>
+          Boolean(value.text && value.text.length > 0) ||
+          Boolean(value.attachmentIds?.length),
+        { message: "Supply a message or at least one attachment." },
+      )
       .parse(await c.req.json());
     const scope = await ownedScope(deps.scopeFor, c.var.actor.id, {
       channelId: c.req.param("id"),
       agentId: input.agentId,
     });
+    const attachmentIds = [...new Set(input.attachmentIds ?? [])];
+    if (attachmentIds.length > 0) {
+      if (!deps.resolveAttachments)
+        throw new DeliveryRefusedError(
+          "Attachments are not available in this conversation.",
+        );
+      const parts = await deps.resolveAttachments(
+        c.var.actor.id,
+        scope.threadId,
+        attachmentIds,
+      );
+      if (!parts)
+        throw new DeliveryRefusedError(
+          "An attachment on your message is missing or belongs to another conversation. Attach it again and resend.",
+        );
+      return c.json(
+        await deps.router.receiveNative(
+          scope,
+          input.text ?? "",
+          input.externalId,
+          {
+            parts,
+          },
+        ),
+        202,
+      );
+    }
     return c.json(
-      await deps.router.receiveNative(scope, input.text, input.externalId),
+      await deps.router.receiveNative(
+        scope,
+        input.text ?? "",
+        input.externalId,
+      ),
       202,
     );
   });

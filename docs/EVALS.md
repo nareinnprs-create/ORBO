@@ -174,3 +174,43 @@ Remaining Linux-only classes to confirm green on Linux CI:
 - Verified `ci.yml` already has: pgvector service, `DATABASE_URL`/`TEST_DATABASE_URL`, frozen
   lockfile at root and all four sub-packages, migrations, LangGraph AG-UI requirements, full
   `bun run test:ci`, and `verify` gating every job.
+
+## Mock-provider live harness (`scripts/verify`)
+
+The keyed live checks in `docs/planning/live-verification-checklist.md` (Intelligence gateway,
+voice/TTS/Twilio, Gmail adapter, Composio, research) are runnable without vendor keys:
+
+```sh
+TEST_DATABASE_URL=postgres://orbo:orbo@127.0.0.1:5458/orbo_test bun scripts/verify/live-harness.ts
+bun test tests/live-harness.test.ts      # stub wire shapes + CLI guard, no database
+```
+
+`scripts/verify/live-harness.ts` boots the real server on a loopback port against a scratch
+Postgres schema and points every external vendor at `scripts/verify/mock-providers.ts`; the pinned
+catalogue origins (Google, Twilio, OpenAI realtime) are rewritten inside the child process by
+`scripts/verify/server-preboot.ts`. The report lands in `artifacts/verify/live-harness-report.json`.
+See `scripts/verify/README.md` for scenarios, options and the limits of what a mock can prove.
+
+### Baseline (run on this machine, 2026-12-20, bun 1.4.4, HEAD 0fc104e)
+
+| Scenario | Result | What it proved |
+|---|---|---|
+| `health` | pass | `/health` → `db: ok`, `intelligence: ok` against the mock gateway |
+| `sign-in` | pass | single-user dev actor: `/api/capabilities`, `/api/me` |
+| `create-bot` | pass | `POST /api/agents`, channel creation mints a thread id |
+| `model-turn` | pass | Bot run → mock gateway thread create/lock/messages → `/v1/chat/completions` → lock release |
+| `research-sample` | pass | sample brief returned and listed |
+| `research-live` | pass | live research reads the requested page through the browser stub |
+| `gmail-governed` | pass | enable Gmail, register OAuth client, grant, vault connection, `POST /api/plugins/call` returns the stub's thread |
+| `tts-phone` | pass | TTS speak/replay; Twilio call placed, signed status callback applied, TwiML served |
+| `voice-ws` | pass | `/api/voice/calls` SDP answer from the stub; channel WebSocket upgrade + activity frame |
+| `composio` | pass | Composio app directory lists `gmail`; enabling it drives auth-config + tools calls |
+
+10/10 passed. One server-side defect was found and fixed while building the harness:
+`server/src/app.ts` referenced an undeclared `database` identifier in `passkeyDepsWithLookup`, so
+the server failed to boot at `createApp` whenever a passkey store was supplied. It was replaced with
+`passkeyDeps` (the caller supplies `findUserIdByEmail`).
+
+Not covered by the mock (real-key only): live gateway transcript persistence (the in-memory run
+driver does not push to the Phoenix channel), the Google consent screen/callback, a real SDP/audio
+path, a real Twilio call, and the real Composio vendor suite.

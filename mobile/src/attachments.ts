@@ -106,6 +106,24 @@ export function toAttachmentPart(
 }
 
 /**
+ * The body of a native conversation message: the typed text plus structured attachment
+ * references (staged upload ids), which the delivery route resolves to `AttachmentPart`s for the
+ * Bot's turn. This replaces the old markdown-link-in-text shortcut, so the Bot sees the actual
+ * file instead of a URL it cannot fetch. Deduplicates ids and drops empties.
+ */
+export function messageBody(
+  text: string,
+  attachmentIds: readonly string[],
+): { text?: string; attachmentIds?: string[] } {
+  const trimmed = text.trim();
+  const ids = [...new Set(attachmentIds.filter((id) => id.length > 0))];
+  return {
+    ...(trimmed ? { text: trimmed } : {}),
+    ...(ids.length > 0 ? { attachmentIds: ids } : {}),
+  };
+}
+
+/**
  * Upload one picked file to a channel. `uploadGroup` is one id per composer session so the
  * server's unsent-file cap counts the same set the composer shows (the web passes the same
  * field). Resolves with the server's attachment row; a refusal carries the server's sentence.

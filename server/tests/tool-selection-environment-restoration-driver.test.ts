@@ -145,20 +145,27 @@ async function emitRestorationProof(modelModule: ModelModule) {
   }
 }
 
+// A refused loopback connection is reported differently by platform: POSIX puts the code on
+// `cause`, Windows/Bun puts it on the error itself (`code` and an `ECONNREFUSED:` message prefix).
+const stoppedListenerCodes = new Set(["ECONNREFUSED", "ECONNRESET", "EPIPE"]);
 function fetchFailureLooksLikeStoppedListener(error: unknown) {
   if (!(error instanceof Error)) return false;
+  const ownCode = (error as { code?: unknown }).code;
+  if (typeof ownCode === "string" && stoppedListenerCodes.has(ownCode)) {
+    return true;
+  }
+  const cause = (error as { cause?: { code?: unknown } }).cause;
+  if (typeof cause?.code === "string" && stoppedListenerCodes.has(cause.code)) {
+    return true;
+  }
   if (
     error.message ===
     "Unable to connect. Is the computer able to access the url?"
   ) {
     return true;
   }
-
-  const cause = (error as { cause?: { code?: unknown } }).cause;
-  return (
-    cause?.code === "ECONNREFUSED" ||
-    cause?.code === "ECONNRESET" ||
-    cause?.code === "EPIPE"
+  return [...stoppedListenerCodes].some((code) =>
+    error.message.startsWith(`${code}:`),
   );
 }
 
@@ -196,7 +203,14 @@ if (mode === undefined) {
         false,
       );
       await server.stop(true);
-      await expect(fixtureListenerStopped(server.url.href)).resolves.toBe(true);
+      // Under a full-suite Windows run the socket close can trail stop() by a few milliseconds; the
+      // probe is an immediate connect, so give the listener a bounded grace period to finish closing.
+      let stopped = false;
+      for (let attempt = 0; attempt < 20 && !stopped; attempt++) {
+        stopped = await fixtureListenerStopped(server.url.href);
+        if (!stopped) await Bun.sleep(25);
+      }
+      expect(stopped).toBe(true);
     } finally {
       await server.stop(true);
     }

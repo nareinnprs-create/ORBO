@@ -15,6 +15,7 @@ import {
 } from "../copilot";
 import type { AcquireLearnedSkills } from "../learning/runtime";
 import type { LoadPersonalMemory } from "../memory/tools";
+import { modelRoutingForRun, taskClassForInitiator } from "../parity/chat-turn";
 import type { AgentActor } from "./profile-types";
 
 export type AgentResolutionContext = {
@@ -74,6 +75,21 @@ export type ActorAgentResolverDependencies = {
   loadWorkspaceContextForActor?: (actorId: string) => () => Promise<string>;
   /** Per-server guidance (G24): catalogue note plus deployment custom instructions. */
   loadServerInstructions?: () => Promise<Record<string, string>>;
+  /**
+   * G1: the plan-mode instruction for a conversation, when plan mode is on for it (a chat-started
+   * `/plan`). Resolved per run; null/absent leaves the prompt alone.
+   */
+  planModeForActor?: (
+    actorId: string,
+    threadId: string,
+  ) => Promise<string | null>;
+  /**
+   * G5: the model route store for a run, resolved per actor. Absent leaves every run on the
+   * deployment model.
+   */
+  modelRoutes?: import("../parity/models").ModelRouteStore;
+  /** Whether a routed candidate is usable (missing key, allowlist); absent accepts every one. */
+  modelAvailable?: (candidate: string) => Promise<boolean> | boolean;
 };
 
 /**
@@ -120,6 +136,26 @@ export function createActorAgentResolver(
       deps.loadPersonalContextForActor?.(actor.id),
       deps.loadWorkspaceContextForActor?.(actor.id),
       deps.loadServerInstructions,
+      deps.planModeForActor
+        ? (() => {
+            const planMode = deps.planModeForActor;
+            return (threadId: string) => planMode(actor.id, threadId);
+          })()
+        : undefined,
+      deps.modelRoutes
+        ? (() => {
+            const routes = deps.modelRoutes;
+            const available = deps.modelAvailable;
+            return (input: { runId: string; threadId: string }) =>
+              modelRoutingForRun({
+                routes,
+                ownerUserId: actor.id,
+                taskClass: taskClassForInitiator(context?.initiator),
+                ...(available ? { available } : {}),
+                ...input,
+              });
+          })()
+        : undefined,
     );
 
   const resolveAgentsForActor = async (actor: AgentActor) =>

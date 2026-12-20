@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { and, desc, eq, isNull, or, sql } from "drizzle-orm";
+import type { AttachmentPart } from "../../../shared/attachments";
 import type { Database } from "../db/client";
 import { agents } from "../db/schema/core";
 import { agentProfiles } from "../db/schema/coworker";
@@ -334,12 +335,20 @@ export function createDeliveryStore(database: Database) {
         realm: string;
         externalId: string;
         text: string;
+        /** Attachment references a native message carried (stored as `AttachmentPart`s). */
+        attachments?: AttachmentPart[];
       },
     ) {
       return database.transaction(async (tx) => {
         const [row] = await tx
           .insert(deliveryInbox)
-          .values({ ...input, id: randomUUID() })
+          .values({
+            ...input,
+            ...(input.attachments?.length
+              ? { attachments: input.attachments }
+              : {}),
+            id: randomUUID(),
+          })
           .onConflictDoNothing()
           .returning();
         if (!row) return { queued: false };

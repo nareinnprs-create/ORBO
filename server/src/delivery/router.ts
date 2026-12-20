@@ -1,3 +1,4 @@
+import type { AttachmentPart } from "../../../shared/attachments";
 import { resolveUpdateRoute, type UpdateRoute } from "../agents/lifecycle";
 import type { DrawnComponent } from "../routines/runner";
 import type { WorkItem, WorkQueue } from "../work/queue";
@@ -72,7 +73,13 @@ export function createDeliveryRouter(deps: {
   owner: string;
   authoriseScope(scope: DeliveryScope): Promise<boolean>;
   runTurn(
-    input: DeliveryScope & { runId: string; text: string; signal: AbortSignal },
+    input: DeliveryScope & {
+      runId: string;
+      text: string;
+      signal: AbortSignal;
+      /** Structured parts (attachment references) for a native message that carried files. */
+      parts?: AttachmentPart[];
+    },
   ): Promise<{
     replyText: string;
     components?: DrawnComponent[];
@@ -385,6 +392,7 @@ export function createDeliveryRouter(deps: {
           runId: row.id,
           text: row.text,
           signal,
+          ...(row.attachments?.length ? { parts: row.attachments } : {}),
         });
         if (!(await owns())) return;
         if (result.replyText)
@@ -599,6 +607,9 @@ export function createDeliveryRouter(deps: {
       scope: DeliveryScope,
       text: string,
       externalId: string,
+      attachments?: {
+        parts: AttachmentPart[];
+      },
     ) {
       if (!(await deps.authoriseScope(scope)))
         throw new DeliveryRefusedError("Conversation unavailable.");
@@ -609,6 +620,9 @@ export function createDeliveryRouter(deps: {
         realm: scope.ownerUserId,
         externalId,
         text,
+        ...(attachments?.parts.length
+          ? { attachments: attachments.parts }
+          : {}),
       });
     },
     async sweep(kind: DeliveryWorkKind) {

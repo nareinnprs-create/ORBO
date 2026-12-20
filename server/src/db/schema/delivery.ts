@@ -1,11 +1,13 @@
 import {
   boolean,
   index,
+  jsonb,
   pgTable,
   text,
   timestamp,
   uniqueIndex,
 } from "drizzle-orm/pg-core";
+import type { AttachmentPart } from "../../../../shared/attachments";
 import type {
   BindingTransport,
   DeliveryScope,
@@ -88,6 +90,11 @@ export const deliveryInbox = pgTable(
     realm: text("realm").notNull(),
     externalId: text("external_id").notNull(),
     text: text("text").notNull(),
+    /**
+     * Attachment references a native message carried (the `AttachmentPart`s the delivery route
+     * resolved from staged upload ids). Null for text-only messages and for chat transports.
+     */
+    attachments: jsonb("attachments").$type<AttachmentPart[]>(),
     state: text("state").$type<DeliveryState>().notNull().default("queued"),
     error: text("error"),
     createdAt: at(),

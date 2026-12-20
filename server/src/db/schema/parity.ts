@@ -116,12 +116,15 @@ export const planRuns = pgTable(
       .default("api"),
     /** G30: the routine row a scheduled `/goal` loop was attached to, when one was. */
     routineId: text("routine_id"),
+    /** G1: the chat thread a chat-started `/plan` applies plan mode to. */
+    threadId: text("thread_id"),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
   (table) => [
     index("plan_runs_owner_idx").on(table.ownerUserId, table.createdAt),
     index("plan_runs_task_idx").on(table.taskId),
+    index("plan_runs_thread_idx").on(table.ownerUserId, table.threadId),
     check("plan_runs_mode_check", sql`${table.mode} IN ('plan', 'goal')`),
     check(
       "plan_runs_status_check",

@@ -58,7 +58,9 @@ async function runProductionEntry() {
     stderr: "pipe",
   });
 
-  const timeout = setTimeout(() => proc.kill(), 5_000);
+  // The child imports the production server entry, which is several seconds of module evaluation
+  // before it reaches the database; 5s was below that on a cold Windows machine.
+  const timeout = setTimeout(() => proc.kill(), 60_000);
   try {
     const [stdout, stderr, exitCode] = await Promise.all([
       new Response(proc.stdout).text(),
@@ -84,5 +86,5 @@ describe("production server loader boundary", () => {
     expect(output).toMatch(
       /Connection closed|Failed to connect|ERR_POSTGRES_CONNECTION_REFUSED/,
     );
-  });
+  }, 60_000);
 });

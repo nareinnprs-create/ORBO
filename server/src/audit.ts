@@ -521,6 +521,8 @@ export const auditEventTypes = [
   "passkey.assertion_served",
   /* G39: a service-account token authenticated a non-human actor. */
   "service_account.authenticated",
+  /* G38: a `tools`-scoped service account called a tool back through the agent-tool route. */
+  "service_account.tool_called",
   /* SCIM 2.0: a directory creating, suspending and restoring somebody. */
   "person.provisioned",
   "person.deprovisioned",

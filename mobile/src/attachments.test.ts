@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import {
   attachmentsSupported,
+  messageBody,
   toAttachmentPart,
   uploadToChannel,
   writeClipboard,
@@ -41,6 +42,17 @@ test("an uploaded attachment becomes the message's AttachmentPart", () => {
     toAttachmentPart({ id: "att-2", name: "notes.txt", mimeType: "text/plain" })
       .type,
   ).toBe("document");
+});
+
+test("a message body sends structured attachment ids instead of markdown links", () => {
+  expect(messageBody("Look at this", ["att-1", "att-1", ""])).toEqual({
+    text: "Look at this",
+    attachmentIds: ["att-1"],
+  });
+  // Attachment-only messages carry no text key at all.
+  expect(messageBody("   ", ["att-2"])).toEqual({ attachmentIds: ["att-2"] });
+  expect(messageBody("  hello  ", [])).toEqual({ text: "hello" });
+  expect(messageBody("", [])).toEqual({});
 });
 
 test("uploadToChannel posts multipart and returns the server row", async () => {

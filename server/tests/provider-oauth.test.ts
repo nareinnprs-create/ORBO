@@ -431,10 +431,28 @@ test("credential file paths must be absolute", () => {
   expect(() => createProviderOAuthProxy("relative.json")).toThrow("absolute");
 });
 
+// Creating a symlink on Windows needs SeCreateSymbolicLinkPrivilege (Developer Mode or elevation);
+// without it the call fails with EPERM. The probe creates one real link rather than asking the
+// platform, so a machine where links work still exercises the refusal.
+async function canCreateSymlinks() {
+  const directory = await mkdtemp(join(tmpdir(), "orbo-symlink-probe-"));
+  try {
+    await symlink(join(directory, "target"), join(directory, "link"));
+    return true;
+  } catch {
+    return false;
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+}
+const symlinksAvailable = await canCreateSymlinks();
+
 test.each(["world-readable", "symlink", "oversized", "missing-quota"] as const)(
   "%s credential files are refused before provider I/O",
   async (kind) => {
+    // POSIX mode bits do not exist on NTFS; the check is a no-op there.
     if (kind === "world-readable" && process.platform === "win32") return;
+    if (kind === "symlink" && !symlinksAvailable) return;
     const f = await fixture(record(), () => new Response("must not be called"));
     if (kind === "world-readable") await chmod(f.file, 0o644);
     if (kind === "symlink") {
@@ -570,19 +588,22 @@ test("a lock timeout returns a retryable failure without consuming a refresh tok
   }
 }, 20000);
 
-test("a redirected lock inode is rejected before a provider exchange", async () => {
-  const f = await fixture(
-    record({ expiresAt: 1 }),
-    () => new Response("must not be called"),
-  );
-  await mkdir(`${f.file}.lock`, { mode: 0o700 });
-  const target = `${f.file}.untouched`;
-  await writeFile(target, "untouched", { mode: 0o600 });
-  await symlink(target, join(`${f.file}.lock`, "owner.lock"));
-  expect((await f.ask()).status).toBe(503);
-  expect(f.destinations).toEqual([]);
-  expect(await readFile(target, "utf8")).toBe("untouched");
-});
+test.skipIf(!symlinksAvailable)(
+  "a redirected lock inode is rejected before a provider exchange",
+  async () => {
+    const f = await fixture(
+      record({ expiresAt: 1 }),
+      () => new Response("must not be called"),
+    );
+    await mkdir(`${f.file}.lock`, { mode: 0o700 });
+    const target = `${f.file}.untouched`;
+    await writeFile(target, "untouched", { mode: 0o600 });
+    await symlink(target, join(`${f.file}.lock`, "owner.lock"));
+    expect((await f.ask()).status).toBe(503);
+    expect(f.destinations).toEqual([]);
+    expect(await readFile(target, "utf8")).toBe("untouched");
+  },
+);
 
 test("Windows validates the opened credential identity before reading a replaced path", async () => {
   const f = await fixture(record({ provider: "xai" }), () =>

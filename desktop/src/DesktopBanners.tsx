@@ -157,6 +157,79 @@ export function DegradedBanner({
   );
 }
 
+/** G41: the update state the shell reports on `update:state`. Mirrors `update.rs`'s `UpdateState`. */
+export type UpdateState = {
+  phase:
+    | "disabled"
+    | "idle"
+    | "checking"
+    | "available"
+    | "downloading"
+    | "ready"
+    | "installing"
+    | "failed";
+  version: string | null;
+  error: string | null;
+};
+
+/**
+ * The idle-update notice. Shown only while an update is available, downloading, ready or failed;
+ * silent when the checker is disabled or up to date. The state is injected (the shell's
+ * `update:state` event in the real window) so tests drive no Tauri runtime.
+ */
+export function UpdateBanner({
+  state,
+  onCheck,
+}: {
+  state: UpdateState;
+  onCheck?: () => void;
+}) {
+  if (
+    state.phase === "disabled" ||
+    state.phase === "idle" ||
+    state.phase === "checking"
+  ) {
+    return null;
+  }
+  if (state.phase === "failed") {
+    return (
+      <div
+        className="desktop-banner desktop-banner-warning"
+        data-testid="desktop-update-banner"
+        role="alert"
+      >
+        <p>
+          ORBO could not check for updates
+          {state.error ? ` (${state.error})` : ""}.
+        </p>
+        {onCheck ? (
+          <button onClick={onCheck} type="button">
+            Try again
+          </button>
+        ) : null}
+      </div>
+    );
+  }
+  const version = state.version ? ` ${state.version}` : "";
+  const message =
+    state.phase === "available"
+      ? `ORBO${version} is available. It will install when you are idle.`
+      : state.phase === "downloading"
+        ? `Downloading ORBO${version}…`
+        : state.phase === "installing"
+          ? `Installing ORBO${version}…`
+          : `ORBO${version} is ready to install when you are idle.`;
+  return (
+    <div
+      className="desktop-banner desktop-banner-info"
+      data-testid="desktop-update-banner"
+      role="status"
+    >
+      <p>{message}</p>
+    </div>
+  );
+}
+
 export function AnnouncementBanner({
   baseUrl,
   load = readAnnouncements,

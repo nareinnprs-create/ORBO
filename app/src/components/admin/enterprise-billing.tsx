@@ -4,7 +4,7 @@ import {
   IconKey,
   IconShieldCheck,
 } from "@tabler/icons-react";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useMutation, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { PageSection } from "@/components/layout/page-shell";
 import { Button } from "@/components/ui/button";
@@ -31,6 +31,7 @@ import {
   enterpriseBillingQueryOptions,
   orgControlsQueryOptions,
 } from "@/lib/enterprise/queries";
+import { peopleListQueryOptions } from "@/lib/people/queries";
 import { queryClient } from "@/query-client";
 
 /** Micro-dollars to a short dollars string, for the bars and the cap label. */
@@ -151,9 +152,10 @@ export function EnterpriseBillingSection() {
             <Button
               disabled={setSeats.isPending || !/^\d+$/.test(seats)}
               onClick={() =>
-                setSeats.mutate(Number(seats), {
-                  onSuccess: () => setSeatsInput(""),
-                })
+                setSeats.mutate(
+                  { subjectKind: "org", subjectId: "", seats: Number(seats) },
+                  { onSuccess: () => setSeatsInput("") },
+                )
               }
               size="sm"
               type="button"
@@ -189,9 +191,14 @@ export function EnterpriseBillingSection() {
               onClick={() => {
                 const parsed = Number(capDollars);
                 setCap.mutate(
-                  capDollars.trim() === "" || !Number.isFinite(parsed)
-                    ? null
-                    : Math.max(0, Math.round(parsed * 1_000_000)),
+                  {
+                    subjectKind: "org",
+                    subjectId: "",
+                    limitMicros:
+                      capDollars.trim() === "" || !Number.isFinite(parsed)
+                        ? null
+                        : Math.max(0, Math.round(parsed * 1_000_000)),
+                  },
                   { onSuccess: () => setCapDollars("") },
                 );
               }}
@@ -247,6 +254,13 @@ export function EnterpriseBillingSection() {
             Upgrade to {data.upgrade.nextTier} to raise the limits.
           </p>
         ) : null}
+      </PageSection>
+
+      <PageSection
+        description="Per-person seats and spend caps. A person's own cap applies alongside the organization's; the tighter one wins when a run starts. Every change is on the audit trail."
+        title="People limits"
+      >
+        <PerPersonLimits />
       </PageSection>
 
       <PageSection
@@ -384,5 +398,130 @@ export function EnterpriseBillingSection() {
         ) : null}
       </PageSection>
     </>
+  );
+}
+
+/**
+ * G37: edit one person's seat count and spend cap. Picks a person from the deployment's people
+ * list, then saves the seat count or cap with the same admin routes the organization uses
+ * (`subjectKind: "user"`, `subjectId` the person's id). The server audits each change.
+ */
+function PerPersonLimits() {
+  const people = useInfiniteQuery(peopleListQueryOptions());
+  const setSeats = useMutation(setSeatsMutationOptions(queryClient));
+  const setCap = useMutation(setSpendCapMutationOptions(queryClient));
+  const [personId, setPersonId] = useState("");
+  const [seats, setSeatsInput] = useState("");
+  const [capDollars, setCapDollars] = useState("");
+
+  if (people.isPending) return null;
+  if (people.error) {
+    return (
+      <p className="text-destructive text-sm" role="alert">
+        Could not load people.
+      </p>
+    );
+  }
+  const list = people.data.pages.flatMap((page) => page.people);
+  if (list.length === 0) {
+    return (
+      <p className="text-muted-foreground text-sm">
+        No people have signed in yet.
+      </p>
+    );
+  }
+  const person = list.find((candidate) => candidate.id === personId);
+
+  return (
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <label className="sr-only" htmlFor="per-person-select">
+          Person
+        </label>
+        <select
+          className="h-9 rounded-md border border-input bg-background px-3 text-sm"
+          id="per-person-select"
+          onChange={(event) => setPersonId(event.target.value)}
+          value={personId}
+        >
+          <option value="">Choose a person…</option>
+          {list.map((candidate) => (
+            <option key={candidate.id} value={candidate.id}>
+              {candidate.name
+                ? `${candidate.name} (${candidate.email})`
+                : candidate.email}
+            </option>
+          ))}
+        </select>
+        {person ? (
+          <span className="text-muted-foreground text-sm">{person.email}</span>
+        ) : null}
+      </div>
+      {person ? (
+        <>
+          <div className="flex flex-wrap items-center gap-2">
+            <Input
+              aria-label={`Seats for ${person.email}`}
+              className="w-24"
+              inputMode="numeric"
+              onChange={(event) => setSeatsInput(event.target.value)}
+              placeholder="seats"
+              value={seats}
+            />
+            <Button
+              disabled={setSeats.isPending || !/^\d+$/.test(seats)}
+              onClick={() =>
+                setSeats.mutate(
+                  {
+                    subjectKind: "user",
+                    subjectId: person.id,
+                    seats: Number(seats),
+                  },
+                  { onSuccess: () => setSeatsInput("") },
+                )
+              }
+              size="sm"
+              type="button"
+            >
+              Set seats
+            </Button>
+            <Input
+              aria-label={`Spend cap in dollars for ${person.email}`}
+              className="w-28"
+              inputMode="decimal"
+              onChange={(event) => setCapDollars(event.target.value)}
+              placeholder="cap ($)"
+              value={capDollars}
+            />
+            <Button
+              disabled={setCap.isPending}
+              onClick={() => {
+                const parsed = Number(capDollars);
+                setCap.mutate(
+                  {
+                    subjectKind: "user",
+                    subjectId: person.id,
+                    limitMicros:
+                      capDollars.trim() === "" || !Number.isFinite(parsed)
+                        ? null
+                        : Math.max(0, Math.round(parsed * 1_000_000)),
+                  },
+                  { onSuccess: () => setCapDollars("") },
+                );
+              }}
+              size="sm"
+              type="button"
+            >
+              Set cap
+            </Button>
+          </div>
+          {(setSeats.error ?? setCap.error) ? (
+            <p className="text-destructive text-sm" role="alert">
+              {(setSeats.error ?? setCap.error)?.message}
+            </p>
+          ) : null}
+        </>
+      ) : null}
+    </div>
   );
 }

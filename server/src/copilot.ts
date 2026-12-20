@@ -1,7 +1,17 @@
 import type { BaseEvent, Message, RunAgentInput } from "@ag-ui/client";
-import { AbstractAgent, HttpAgent } from "@ag-ui/client";
+import { AbstractAgent, EventType, HttpAgent } from "@ag-ui/client";
 import type { Observable } from "rxjs";
-import { defer, finalize, from, fromEvent, switchMap, takeUntil } from "rxjs";
+import {
+  catchError,
+  defer,
+  EMPTY,
+  finalize,
+  from,
+  fromEvent,
+  of,
+  switchMap,
+  takeUntil,
+} from "rxjs";
 import { z } from "zod";
 import { PROVENANCE_GUIDANCE } from "../../shared/bot-prompt";
 import {
@@ -378,6 +388,10 @@ export function builtInAgentConfiguration(
   learnedSkills?: LearnedSkillInvocation,
   /** Per-server guidance (G24): catalogue note plus deployment custom instructions. */
   instructionsByServer: Readonly<Record<string, string>> = {},
+  /** G1: the plan-mode instruction for this conversation, when plan mode is on for it. */
+  planModeInstruction?: string | null,
+  /** G5: model routing for this run (owner, task class, resolve/record seams). */
+  modelRouting?: import("./copilot-layer/agent-loop").AgentLoopModelRouting,
 ): AgentLoopConfig {
   if (!apiKey && !planModel) {
     return {
@@ -433,9 +447,11 @@ export function builtInAgentConfiguration(
         ? [grantedToolGuidance(tools, connectedVendors, instructionsByServer)]
         : []),
       ...(computerGuidance ? [computerGuidance] : []),
+      ...(planModeInstruction ? [planModeInstruction] : []),
       ...(learnedSkills?.catalog ? [learnedSkills.catalog] : []),
     ].join("\n\n"),
     ...(planModel ? {} : { apiKey: apiKey ?? undefined }),
+    ...(modelRouting ? { modelRouting } : {}),
     /*
      * A run stops after one step unless told otherwise, which for a Bot with tools means it calls
      * one and never speaks: the tool executes, the result arrives, and the run ends before the model
@@ -538,6 +554,20 @@ export async function buildAgents(
   loadWorkspaceContext?: () => Promise<string>,
   /** Per-server guidance (G24). Appended last for the positional reason above. */
   loadServerInstructions?: () => Promise<Record<string, string>>,
+  /**
+   * G1: the plan-mode instruction for one conversation, or null when plan mode is off for it.
+   * Asked per run in `buildAgent`, not per build: plan mode changes between two turns of the
+   * same conversation.
+   */
+  planModeForThread?: (threadId: string) => Promise<string | null>,
+  /**
+   * G5: model routing for a run: the owner, the task class and the resolve/record seams. Absent
+   * leaves every run on the deployment model.
+   */
+  modelRoutingForRun?: (input: {
+    runId: string;
+    threadId: string;
+  }) => import("./copilot-layer/agent-loop").AgentLoopModelRouting | null,
 ): Promise<Record<string, AbstractAgent>> {
   let vendors: readonly string[] = [];
   try {
@@ -606,6 +636,8 @@ export async function buildAgents(
           markAttachmentsSent,
           acquireLearnedSkills,
           instructionsByServer,
+          planModeForThread,
+          modelRoutingForRun,
         );
         if (loadPersonalMemory)
           built.use(new PersonalMemoryMiddleware(agent.id, loadPersonalMemory));
@@ -881,6 +913,13 @@ async function buildAgent(
   acquireLearnedSkills?: AcquireLearnedSkills,
   /** Per-server guidance (G24), resolved once per build by {@link buildAgents}. */
   instructionsByServer: Readonly<Record<string, string>> = {},
+  /** G1: plan-mode instruction for the run's conversation, asked per run. */
+  planModeForThread?: (threadId: string) => Promise<string | null>,
+  /** G5: model routing for one run, asked per run. */
+  modelRoutingForRun?: (input: {
+    runId: string;
+    threadId: string;
+  }) => import("./copilot-layer/agent-loop").AgentLoopModelRouting | null,
 ): Promise<AbstractAgent> {
   if (agent.type === "unavailable") {
     return new UnavailableAgent(agent);
@@ -993,11 +1032,24 @@ async function buildAgent(
    * the message is known. The guidance it is given is generated from the tools passed here, which is
    * what keeps a narrowed run from being told it holds something it was not offered.
    */
+  /** G1: plan mode for this run's conversation, asked once per run and never fatal. */
+  const planModeFor = async (input: RunAgentInput): Promise<string | null> => {
+    if (!planModeForThread || !input.threadId) return null;
+    try {
+      return await planModeForThread(input.threadId);
+    } catch {
+      // A failed lookup costs the instruction, not the run.
+      return null;
+    }
+  };
+
   const withTools = (
     tools: GrantedTool[],
     input?: RunAgentInput,
     signal?: AbortSignal,
     learnedSkills?: LearnedSkillInvocation,
+    planModeInstruction?: string | null,
+    modelRouting?: import("./copilot-layer/agent-loop").AgentLoopModelRouting,
   ) =>
     new BuiltInAgentWithSaneHistory(
       builtInAgentConfiguration(
@@ -1019,13 +1071,22 @@ async function buildAgent(
           : undefined,
         learnedSkills,
         instructionsByServer,
+        planModeInstruction,
+        modelRouting,
       ),
       loadAttachment,
       markAttachmentsSent,
     );
 
   const whole = withTools(granted);
-  if (!narrowing && !handoff && !model.plan && !acquireLearnedSkills)
+  if (
+    !narrowing &&
+    !handoff &&
+    !model.plan &&
+    !acquireLearnedSkills &&
+    !planModeForThread &&
+    !modelRoutingForRun
+  )
     return whole;
 
   return new RunBuiltAgent(
@@ -1034,6 +1095,14 @@ async function buildAgent(
     async (input, signal) => {
       const learnedSkills = await acquireLearnedSkills?.(agent.id, signal);
       signal.throwIfAborted();
+      const planModeInstruction = await planModeFor(input);
+      signal.throwIfAborted();
+      // G5: routing is resolved per run from the run's own ids; a refusal throws out of the run.
+      const modelRouting =
+        modelRoutingForRun?.({
+          runId: input.runId,
+          threadId: input.threadId,
+        }) ?? undefined;
       if (
         learnedSkills &&
         [...granted, ...input.tools].some((tool) =>
@@ -1061,10 +1130,19 @@ async function buildAgent(
       // built for this request keeps that path allocation-for-allocation what it was.
       return !model.plan &&
         !learnedSkills &&
+        !planModeInstruction &&
+        !modelRouting &&
         tools.length === granted.length &&
         passing.length === 0
         ? whole
-        : withTools(tools, input, signal, learnedSkills);
+        : withTools(
+            tools,
+            input,
+            signal,
+            learnedSkills,
+            planModeInstruction,
+            modelRouting,
+          );
     },
   );
 }
@@ -1807,6 +1885,23 @@ class RunBuiltAgent extends AbstractAgent {
           active.inner = agent;
           return agent.run(input);
         }),
+        /*
+         * A build refusal (for example a model route whose cost ceiling is reached, or a tool
+         * selector failure) is the person's answer, not a silent dead stream: emit the run error
+         * the transcript knows how to show, then settle. `signal.aborted` is Stop, which ends
+         * quietly. See `RunBuiltAgent`'s per-run rebuild.
+         */
+        catchError((error: unknown) => {
+          if (signal.aborted) return EMPTY;
+          const message =
+            error instanceof Error ? error.message : String(error);
+          return of({
+            type: EventType.RUN_ERROR,
+            message,
+            threadId: input.threadId,
+            runId: input.runId,
+          } as BaseEvent);
+        }),
         // Settle Stop even if a collaborator ignores the signal or rejects after cancellation.
         takeUntil(fromEvent(signal, "abort")),
         finalize(() => {
@@ -1925,6 +2020,13 @@ export async function resolveRuntimeAgents(
   loadWorkspaceContext?: () => Promise<string>,
   /** Per-server guidance (G24). Appended last for the positional reason above. */
   loadServerInstructions?: () => Promise<Record<string, string>>,
+  /** G1: plan-mode instruction for one conversation, asked per run. */
+  planModeForThread?: (threadId: string) => Promise<string | null>,
+  /** G5: model routing for one run, asked per run. */
+  modelRoutingForRun?: (input: {
+    runId: string;
+    threadId: string;
+  }) => import("./copilot-layer/agent-loop").AgentLoopModelRouting | null,
 ): Promise<Record<string, AbstractAgent>> {
   const all = await loadAgents();
   if (all.length === 0) {
@@ -1964,6 +2066,8 @@ export async function resolveRuntimeAgents(
     loadPersonalContext,
     loadWorkspaceContext,
     loadServerInstructions,
+    planModeForThread,
+    modelRoutingForRun,
   );
 }
 

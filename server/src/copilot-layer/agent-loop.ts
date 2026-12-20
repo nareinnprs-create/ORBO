@@ -89,7 +89,40 @@ export type AgentLoopConfig =
       frequencyPenalty?: number;
       stopSequences?: string[];
       capabilities?: Record<string, unknown>;
+      /** G5: resolve the model through the owner's route before calling it, and record usage. */
+      modelRouting?: AgentLoopModelRouting;
     };
+
+/**
+ * G5: model routing for one run. `resolve` returns the routed model spec (or null to keep the
+ * configured one), and `record` is told the model actually called and the token usage reported.
+ * `applyModelRoute` in `parity/chat-turn.ts` is the production implementation over
+ * `ModelRouteStore`; the loop only knows these two seams.
+ */
+export type AgentLoopModelRouting = {
+  resolve: (input: {
+    ownerUserId: string;
+    runId: string;
+    threadId: string;
+    taskClass: "default" | "cua" | "automation" | "fast" | "local";
+  }) => Promise<{
+    /** The routed model spec, e.g. `openai/gpt-5-mini`; null keeps the configured model. */
+    model: string | null;
+    /** The route's fallback chain after the chosen model, for the error path. */
+    fallbacks: string[];
+  } | null>;
+  record: (input: {
+    ownerUserId: string;
+    runId: string;
+    threadId: string;
+    taskClass: "default" | "cua" | "automation" | "fast" | "local";
+    model: string;
+    inputTokens: number;
+    outputTokens: number;
+  }) => Promise<void>;
+  ownerUserId: string;
+  taskClass: "default" | "cua" | "automation" | "fast" | "local";
+};
 
 export type AgentLoopIdentity = { agentId?: string; description?: string };
 
@@ -635,7 +668,25 @@ export class AgentLoopAgent extends AbstractAgent {
       stepCountIs: (count: number) => unknown;
       tool: (definition: Record<string, unknown>) => unknown;
     }>("ai");
-    const model = await resolveModel(config.model, config.apiKey);
+    // G5: a routed turn asks the owner's route for its model first. A route whose cost ceiling is
+    // already reached throws `ModelRouteRefusedError` here, before any model call, and the error
+    // reaches the person through the run's RUN_ERROR event.
+    let modelSpec: string | object = config.model;
+    let routedModel: string | null = null;
+    if (config.modelRouting) {
+      const routing = config.modelRouting;
+      const resolved = await routing.resolve({
+        ownerUserId: routing.ownerUserId,
+        runId: input.runId,
+        threadId: input.threadId,
+        taskClass: routing.taskClass,
+      });
+      if (resolved?.model) {
+        modelSpec = resolved.model;
+        routedModel = resolved.model;
+      }
+    }
+    const model = await resolveModel(modelSpec, config.apiKey);
     // The `ai` package resolves `tool()` output against the LanguageModel it is handed; the model
     // passed to streamText below is the one resolved here, so nothing else is needed for tools.
 
@@ -828,6 +879,18 @@ export class AgentLoopAgent extends AbstractAgent {
     };
 
     let terminalEventEmitted = false;
+    // G5: the routed model is what usage is recorded against, whether or not the route changed it.
+    const usageModel =
+      routedModel ??
+      (typeof modelSpec === "string" ? modelSpec : null) ??
+      (() => {
+        const info = model as { modelId?: unknown } | null;
+        return info && typeof info.modelId === "string"
+          ? info.modelId
+          : "unknown";
+      })();
+    let inputTokens = 0;
+    let outputTokens = 0;
     for await (const part of response.fullStream) {
       if (part.type !== "reasoning-delta") closeReasoningIfOpen();
       switch (part.type) {
@@ -1037,6 +1100,17 @@ export class AgentLoopAgent extends AbstractAgent {
           break;
         }
         case "finish": {
+          const finishUsage = part.totalUsage ?? part.usage;
+          if (finishUsage && typeof finishUsage === "object") {
+            const usage = finishUsage as {
+              inputTokens?: unknown;
+              outputTokens?: unknown;
+            };
+            if (typeof usage.inputTokens === "number")
+              inputTokens = usage.inputTokens;
+            if (typeof usage.outputTokens === "number")
+              outputTokens = usage.outputTokens;
+          }
           const modelInfo = model as {
             provider?: unknown;
             modelId?: unknown;
@@ -1102,6 +1176,19 @@ export class AgentLoopAgent extends AbstractAgent {
         } as BaseEvent);
       }
       subscriber.complete();
+    }
+    if (config.modelRouting && (inputTokens > 0 || outputTokens > 0)) {
+      await config.modelRouting
+        .record({
+          ownerUserId: config.modelRouting.ownerUserId,
+          runId: input.runId,
+          threadId: input.threadId,
+          taskClass: config.modelRouting.taskClass,
+          model: usageModel,
+          inputTokens,
+          outputTokens,
+        })
+        .catch(() => undefined);
     }
   }
 

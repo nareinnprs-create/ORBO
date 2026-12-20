@@ -27,6 +27,15 @@ in two halves and guards both when the Mac half is absent.
     `{ available: false, sent: false, error }` without spawning anything.
   - The handle rule and AppleScript escaping mirror the server (`is_handle`, `applescript_escape`).
 - `desktop/src-tauri/src/main.rs` registers the command in `tauri::generate_handler![…]`.
+- **Host bridge** (`imessage::start`, macOS only): a loopback HTTP endpoint (`127.0.0.1:<ephemeral>/imessage`)
+  serving the `ORBO_DESKTOP_IMESSAGE_URL` contract — `POST { to, text }` with
+  `Authorization: Bearer <ORBO_DESKTOP_HOST_TOKEN>` answers `{ ok: true }` or `{ ok: false, error }`
+  (401/404/405/400/503/502 on the failure shapes). The shell logs the URL at startup; point the
+  server's `ORBO_DESKTOP_IMESSAGE_URL` at it with the same host token.
+- **Inbound** (`imessage::poll_inbound`): reads `~/Library/Messages/chat.db` read-only (override:
+  `ORBO_IMESSAGE_DB`) for new messages after a `ROWID` cursor, preferring the `text` column and
+  falling back to the readable run in `attributedBody`. Without Full Disk Access the read is an
+  empty list, never an error. Row parsing is pure and tested on every platform.
 
 ## Enabling it
 

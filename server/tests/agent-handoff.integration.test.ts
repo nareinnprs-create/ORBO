@@ -67,9 +67,11 @@ async function clean() {
 
 beforeEach(async () => {
   await clean();
+  // A title unique to this suite: the desk resolves a target by title across the whole database,
+  // and a full-suite run leaves other suites' Bots titled "Target" behind.
   for (const [id, name] of [
-    [ASKER, "Asker"],
-    [TARGET, "Target"],
+    [ASKER, `Asker ${suite}`],
+    [TARGET, `Target ${suite}`],
   ]) {
     await database
       .insert(agents)
@@ -114,7 +116,7 @@ describe("a hop, against the database", () => {
   test("an ungranted Bot is refused, and granting it now is enough", async () => {
     const before = await desk.send({
       from: from(),
-      target: "Target",
+      target: `Target ${suite}`,
       envelope: { task: "have a look" },
     });
     expect(before.ok).toBe(false);
@@ -124,7 +126,7 @@ describe("a hop, against the database", () => {
 
     const after = await desk.send({
       from: from(),
-      target: "Target",
+      target: `Target ${suite}`,
       envelope: { task: "have a look" },
     });
     expect(after).toMatchObject({ ok: true, to: TARGET });
@@ -139,7 +141,7 @@ describe("a hop, against the database", () => {
     const send = () =>
       desk.send({
         from: from(),
-        target: "Target",
+        target: `Target ${suite}`,
         envelope: { task: "have a look" },
       });
 
@@ -175,7 +177,7 @@ describe("a hop, against the database", () => {
       (
         await desk.send({
           from: from({ runId }),
-          target: "Target",
+          target: `Target ${suite}`,
           envelope: { task: "first" },
         })
       ).ok,
@@ -184,7 +186,7 @@ describe("a hop, against the database", () => {
       (
         await desk.send({
           from: from({ runId }),
-          target: "Target",
+          target: `Target ${suite}`,
           envelope: { task: "second" },
         })
       ).ok,
@@ -193,7 +195,7 @@ describe("a hop, against the database", () => {
     // Two is the cap for this suite, so the third is refused whichever replica asks.
     const third = await desk.send({
       from: from({ runId }),
-      target: "Target",
+      target: `Target ${suite}`,
       envelope: { task: "third" },
     });
     expect(third.ok).toBe(false);
@@ -205,7 +207,7 @@ describe("a hop, against the database", () => {
 
     const outcome = await desk.send({
       from: from({ runId, depth: 2 }),
-      target: "Target",
+      target: `Target ${suite}`,
       envelope: { task: "keep going" },
     });
 
@@ -229,7 +231,7 @@ describe("a hop, against the database", () => {
 
     await desk.send({
       from: from({ runId, depth: 1 }),
-      target: "Target",
+      target: `Target ${suite}`,
       envelope: { task: "have a look", expecting: "a date range" },
     });
 

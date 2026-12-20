@@ -38,5 +38,10 @@ tauri-plugin-dialog = "2"
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+# Inbound iMessage polling reads the Messages SQLite database read-only. macOS only; the row
+# parsing and the bridge's request handling are pure and tested on every platform.
+[target.'cfg(target_os = "macos")'.dependencies]
+rusqlite = { version = "0.32", features = ["bundled"] }
+
 [dev-dependencies]
 tauri = { version = "2", features = ["test"] }

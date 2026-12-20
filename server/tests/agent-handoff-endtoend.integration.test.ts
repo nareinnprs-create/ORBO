@@ -81,9 +81,10 @@ async function clean() {
 
 beforeEach(async () => {
   await clean();
+  // Titles unique to this suite: the desk resolves a target by title across the database.
   for (const [id, name] of [
-    [ASKER, "Asker"],
-    [TARGET, "Target"],
+    [ASKER, `Asker ${suite}`],
+    [TARGET, `Target ${suite}`],
   ]) {
     await database
       .insert(agents)
@@ -129,7 +130,7 @@ describe("a hop, from the tool call to the delivery", () => {
 
     // The asking Bot's own words, through the tool it is offered.
     const said = await tool?.execute({
-      bot: "Target",
+      bot: `Target ${suite}`,
       task: "find the outage window",
       constraints: "yesterday only",
       expecting: "a date range",
@@ -182,7 +183,7 @@ describe("a hop, from the tool call to the delivery", () => {
       hasSomebodyToAsk: true,
       maxDepth: 2,
     });
-    await tool?.execute({ bot: "Target", task: "have a look" });
+    await tool?.execute({ bot: `Target ${suite}`, task: "have a look" });
 
     const sweepWith = (owner: string) => {
       const seen: string[] = [];
@@ -226,7 +227,7 @@ describe("a hop, from the tool call to the delivery", () => {
       hasSomebodyToAsk: true,
       maxDepth: 2,
     });
-    await tool?.execute({ bot: "Target", task: "have a look" });
+    await tool?.execute({ bot: `Target ${suite}`, task: "have a look" });
 
     const runner = createHandoffRunner({
       queue: createWorkQueue(database),

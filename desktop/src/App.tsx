@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Ask } from "./Ask";
 import { DatabaseReset } from "./DatabaseReset";
+import { UpdateBanner, type UpdateState } from "./DesktopBanners";
 import {
   DEFAULT_HARNESS,
   type HarnessChoice,
@@ -118,6 +119,12 @@ export function App() {
   >(null);
   const [projectName, setProjectName] = useState("");
   const [creatingProject, setCreatingProject] = useState(false);
+  // G41: the idle auto-update state the shell reports (disabled unless ORBO_UPDATE_URL is set).
+  const [update, setUpdate] = useState<UpdateState>({
+    phase: "disabled",
+    version: null,
+    error: null,
+  });
   const [signingIn, setSigningIn] = useState(false);
   const [intelligenceSignInKind, setIntelligenceSignInKind] = useState<
     "managed" | "self-hosted"
@@ -522,9 +529,18 @@ export function App() {
         return next;
       });
     });
+    const stopUpdate = listen<UpdateState>("update:state", (event) => {
+      setUpdate(event.payload);
+    });
+    void invoke<UpdateState>("update_state")
+      .then((state) => {
+        if (active && state) setUpdate(state);
+      })
+      .catch(() => undefined);
     return () => {
       active = false;
       stop.then((unlisten) => unlisten());
+      stopUpdate.then((unlisten) => unlisten());
     };
   }, [loadConfiguredRoot, recoverFromStart]);
 
@@ -1011,6 +1027,16 @@ export function App() {
 
   return (
     <main>
+      <UpdateBanner
+        state={update}
+        onCheck={() => {
+          void invoke<UpdateState>("check_for_update")
+            .then((state) => {
+              if (state) setUpdate(state);
+            })
+            .catch(() => undefined);
+        }}
+      />
       <div className="sheet connection-sheet">
         {/* A failure outranks `running`. The supervisor gives up on a process and sends the window
           back here, and a heading that still says everything is running while the box underneath

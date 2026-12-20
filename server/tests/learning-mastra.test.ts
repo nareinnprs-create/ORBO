@@ -98,7 +98,10 @@ test("Mastra's maintained AG-UI bridge consumes the catalog and both learned too
     stdout: "pipe",
     stderr: "pipe",
   });
-  const timeout = setTimeout(() => child.kill(), 15_000);
+  // The child imports Mastra, @ag-ui/mastra and the remote-skills middleware before the first model
+  // call — ~6s cold on Windows, more under full-suite load. 15s left no headroom for the three
+  // provider round trips on top of that.
+  const timeout = setTimeout(() => child.kill(), 60_000);
   try {
     const [stdout, stderr, code] = await Promise.all([
       new Response(child.stdout).text(),
@@ -118,4 +121,4 @@ test("Mastra's maintained AG-UI bridge consumes the catalog and both learned too
     child.kill();
     await provider.stop(true);
   }
-}, 20_000);
+}, 90_000);

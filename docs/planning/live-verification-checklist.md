@@ -5,6 +5,14 @@
 > stand-in (`cpk-local-development-...` in the gitignored `.env`), and no Composio, Google OAuth, voice
 > or Expo/EAS credentials exist in the environment. No secrets belong in this file or in a commit.
 >
+> **Mock-covered since 2026-12-20.** `scripts/verify/live-harness.ts` boots the real server against a
+> scratch Postgres with every external vendor replaced by `scripts/verify/mock-providers.ts`, so the
+> wiring behind every keyed item below runs without a vendor key. It does not replace the real-key
+> steps: a mock proves the request shape and the governed path, never the vendor's own acceptance.
+> Run it with `TEST_DATABASE_URL=postgres://orbo:orbo@127.0.0.1:5458/orbo_test bun scripts/verify/live-harness.ts`
+> (see `scripts/verify/README.md`); it writes `artifacts/verify/live-harness-report.json` and drops
+> its scratch schema when it finishes.
+>
 > Run every command from the repository root unless noted. Start the stack first with
 > `bash scripts/start.sh` (or `bun run dev`) so the API answers on `http://localhost:3001`; the app is
 > on `http://localhost:3010`. Confirm what is missing with:
@@ -39,6 +47,22 @@ ORBO_SMOKE=1 ORBO_API_URL=http://localhost:3001 bun test tests/smoke/journey.tes
 Static evidence: `server/src/copilot-layer/thread-store.ts` requires a non-blank `apiKey`;
 `server/src/telemetry/health.ts` probes the URL and returns `degraded: <reason>` without crashing boot.
 
+**Mock-covered (2026-12-20, 10/10 harness scenarios):**
+- `GET /health` answers `db: "ok"`, `intelligence: "ok"` against the mock gateway (scenario `health`).
+- A Bot run `POST /api/copilotkit/agent/:id/run` creates the thread, takes the lock, reads the
+  thread messages, calls the mocked model (`/v1/chat/completions`) and releases the lock
+  (scenario `model-turn`).
+- Research: `POST /api/research` sample returns the fictional brief and lists the task; `mode: "live"`
+  reads the requested page through the local browser stub (scenarios `research-sample`,
+  `research-live`).
+
+**Real-key-only steps that remain:**
+- The mock gateway stores thread rows but does not persist run events: the in-memory run driver
+  (`inMemory: true`) pushes events to the Phoenix `ingestion:<runId>` channel only when a gateway
+  URL is configured, so **transcript persistence through a live gateway** is still unverified
+  (open-items R5).
+- A real `cpk-...` key accepted by the managed gateway, and a real turn's `RUN_FINISHED` outcome.
+
 ## S2-2 — WebRTC voice
 
 Env (`server/src/voice/config.ts`; all four or none — any one set requires provider + model + key):
@@ -64,6 +88,23 @@ curl -fsS -H 'cookie: <session>' http://localhost:3001/api/voice/config | jq .
 
 Static evidence: `server/src/voice/routes.ts` mounts `/config`, `/calls`, `/sessions`; the SDP
 handshake path is covered offline by `server/tests/voice*.test.ts` (stubbed provider).
+
+**Mock-covered (2026-12-20):**
+- `GET /api/voice/config` reports `transport: "webrtc"` with `VOICE_PROVIDER=openai-realtime`.
+- `POST /api/voice/calls` with an SDP offer reaches the mocked `POST /v1/realtime/calls` and returns
+  the stub's answer SDP (scenario `voice-ws`).
+- The server's own WebSocket endpoint accepts an upgrade under the session and delivers a channel
+  activity frame end-to-end (same scenario).
+- TTS (`/api/tts/config`, `/api/tts/speech`, replay) and phone voice (`/api/voice/phone/config`,
+  `POST /api/voice/phone/calls` against the Twilio stub, signed status callback, TwiML) pass in
+  scenario `tts-phone`.
+
+**Real-key-only steps that remain:**
+- A real SDP answer from OpenAI's WebRTC endpoint (the mock answers a fixed `v=0` SDP) and an actual
+  audio path in a browser (the app's voice UI).
+- The xAI WebSocket transport (`xai-realtime`) against `api.x.ai` — the mock answers
+  `/v1/realtime/client_secrets` but the real client-secret mint is untested.
+- A real Twilio call and a real TTS voice; `VOICE_API_KEY`/`TWILIO_*` are stubs in the harness.
 
 ## S2-3 — Google OAuth sign-in
 
@@ -96,6 +137,27 @@ bun test server/tests/config.test.ts server/tests/google-oauth-transport.test.ts
 
 Static evidence: `server/src/auth/index.ts` wires Google as a Better Auth social provider; the
 callback path is `/api/auth/callback/google`; `server/tests/config.test.ts` pins the paired-env rule.
+
+**Mock-covered (2026-12-20):**
+- Single-user dev sign-in: `/api/capabilities` reports `mode: "intelligence"`, no auth providers,
+  and `/api/me` resolves the administrator (`dev@orbo.local`) (scenario `sign-in`).
+- The Gmail REST adapter reaches the mocked `https://oauth2.googleapis.com/token` exchange and
+  `gmail.googleapis.com` threads API through the governed plugin store: connector enable → OAuth
+  client registration → grant → vault connection → `POST /api/plugins/call` returns the stub's
+  thread subject (scenario `gmail-governed`). The vendor origins are rewritten inside the server
+  process by `scripts/verify/server-preboot.ts`.
+- Composio: `GET /api/plugins/composio/apps` lists the stub's `gmail` app and
+  `POST /api/plugins/composio/apps` enables it, driving the broker's auth-config and tools calls
+  against the stub (scenario `composio`).
+
+**Real-key-only steps that remain:**
+- The Google consent screen and the real `/api/auth/callback/google` round-trip: the harness runs
+  with no OAuth provider configured (a configured provider always wins over single-user), so the
+  social redirect URL and the session cookie issuance are not exercised. Better Auth's Google
+  endpoints are pinned to Google's hosts and are not rewritten.
+- A real Gmail/Calendar refresh token and Google's scope enforcement.
+- `COMPOSIO_API_KEY` + `ORBO_LIVE_COMPOSIO=1 bun test server/tests/composio-live.test.ts` against the
+  real vendor (the mock proves the governed path, not Composio's acceptance).
 
 ## Composio
 
@@ -137,12 +199,15 @@ npx eas build --profile preview --platform all
 - patch mismatches: `expo` ~55.0.32 expected / 55.0.31 found; `expo-dev-client` ~55.0.41 expected /
   55.0.40 found (`npx expo install --check`).
 
+**Mock-covered:** no — there is no mock-provider path for EAS device runs (Expo cloud builds and
+signing are the item). This remains real-account-only.
+
 ## What is blocked, in one line each
 
-| Item | Blocker | Unblock env |
-|---|---|---|
-| S2-1 Intelligence | local-development key only | real `ORBO_INTELLIGENCE_API_KEY` (`cpk-...`) |
-| S2-2 Voice | no provider key | `VOICE_PROVIDER`, `VOICE_MODEL`, `VOICE_API_KEY`, optional `VOICE_NAME` |
-| S2-3 Google OAuth | no OAuth client | `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET`, `BETTER_AUTH_URL`, `BETTER_AUTH_SECRET`, `INITIAL_ADMIN_EMAILS`, `TRUSTED_ORIGINS` |
-| Composio | no key | `COMPOSIO_API_KEY` + `ORBO_LIVE_COMPOSIO=1` |
-| S2-7 EAS device runs | no Expo/EAS account | `EXPO_PUBLIC_EAS_PROJECT_ID`, owner `eas login` |
+| Item | Blocker | Unblock env | Mock-covered |
+|---|---|---|---|
+| S2-1 Intelligence | local-development key only | real `ORBO_INTELLIGENCE_API_KEY` (`cpk-...`) | **Yes** — `/health`, Bot run + model turn, research sample/live; transcript persistence through a live gateway still real-only (R5) |
+| S2-2 Voice | no provider key | `VOICE_PROVIDER`, `VOICE_MODEL`, `VOICE_API_KEY`, optional `VOICE_NAME` | **Yes** — `/api/voice/config`, `/api/voice/calls` SDP, TTS, Twilio phone call + signed callback, channel WS handshake; real audio path still real-only |
+| S2-3 Google OAuth | no OAuth client | `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET`, `BETTER_AUTH_URL`, `BETTER_AUTH_SECRET`, `INITIAL_ADMIN_EMAILS`, `TRUSTED_ORIGINS` | **Partial** — single-user sign-in and Gmail adapter/token exchange are mocked; the Google consent screen and callback are real-only |
+| Composio | no key | `COMPOSIO_API_KEY` + `ORBO_LIVE_COMPOSIO=1` | **Yes (governed path)** — app listing + enablement against the stub; real vendor suite still real-only |
+| S2-7 EAS device runs | no Expo/EAS account | `EXPO_PUBLIC_EAS_PROJECT_ID`, owner `eas login` | **No** — real account only |

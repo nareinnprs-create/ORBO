@@ -51,6 +51,11 @@ import {
   resolveCapability,
 } from "./capabilities";
 import {
+  type EnterpriseSettingsStore,
+  type Subject,
+  spendVerdict,
+} from "./enterprise-store";
+import {
   createEnterpriseStore,
   ENTERPRISE_TOPIC,
   type EnterpriseSettings,
@@ -86,11 +91,22 @@ export type EnterpriseDeps = {
   };
   initialAdminEmails?: readonly string[];
   env?: Record<string, string | undefined>;
+  /**
+   * G37: seats/spend caps/trials. Absent leaves spend caps unenforced (a test that installs the
+   * controls for capabilities only); the boot path always passes the real store.
+   */
+  settings?: EnterpriseSettingsStore;
+  /** G37: metered usage for the spend-cap check; absent reads zero spend. */
+  usage?: (options: { days: number; userId?: string }) => Promise<{
+    totals: { costMicros: number };
+  }>;
 };
 
 export type EnterpriseControls = {
   store: EnterpriseStore;
   deps: EnterpriseDeps;
+  /** G37: the seats/spend-cap store the gate reads, when one was handed to the controls. */
+  settings?: EnterpriseSettingsStore;
   exporter: EventExporter | undefined;
   snapshot: () => Snapshot | undefined;
   refresh: () => Promise<void>;
@@ -600,6 +616,7 @@ export async function installEnterpriseControls(
   installed = {
     store,
     deps,
+    ...(deps.settings ? { settings: deps.settings } : {}),
     exporter,
     snapshot: () => snapshot,
     refresh,
@@ -860,15 +877,83 @@ export function auditRoutineStore<T extends RoutineLike>(
 
 /* ------------------------------ headless turns ------------------------------ */
 
+/** How far back spend caps are measured: a rolling 30-day window, like the usage bars. */
+export const SPEND_CAP_WINDOW_DAYS = 30;
+
+export type SpendCapStatus = {
+  /** Whether any cap applies (a user cap, an org cap or a trial ceiling). */
+  capped: boolean;
+  /** True when the tighter of the person's and the organization's caps is already spent. */
+  exceeded: boolean;
+  capMicros: number | null;
+  spentMicros: number;
+  /** The sentence a refusal carries, naming who set the cap. */
+  message: string | null;
+};
+
+/**
+ * The spend-cap check for one person, reading usage and caps fresh on every call.
+ *
+ * The cap that applies is the tighter of the person's own and the organization's (either may be
+ * absent; an active trial's ceiling stands in where no explicit row was set). Usage is the rolling
+ * 30-day metered cost from `usage_metering`, the same figure the Usage bar shows. When the
+ * enterprise settings store was not handed to the controls the check is not made (the controls
+ * behave as before caps existed).
+ */
+export async function spendCapStatus(
+  controls: EnterpriseControls,
+  userId: string,
+): Promise<SpendCapStatus> {
+  const settings = controls.settings;
+  if (!settings) {
+    return {
+      capped: false,
+      exceeded: false,
+      capMicros: null,
+      spentMicros: 0,
+      message: null,
+    };
+  }
+  const person: Subject = { kind: "user", id: userId };
+  const org: Subject = { kind: "org", id: "" };
+  const [effective, orgEffective] = await Promise.all([
+    settings.effective(person),
+    settings.effective(org),
+  ]);
+  const caps = [effective.spendCapMicros, orgEffective.spendCapMicros].filter(
+    (value): value is number => value !== null,
+  );
+  const cap = caps.length > 0 ? Math.min(...caps) : null;
+  const usage = await controls.deps.usage?.({
+    days: SPEND_CAP_WINDOW_DAYS,
+    userId,
+  });
+  const spentMicros = usage?.totals.costMicros ?? 0;
+  const verdict = spendVerdict(spentMicros, cap);
+  return {
+    capped: verdict.capped,
+    exceeded: verdict.exceeded,
+    capMicros: cap,
+    spentMicros,
+    message: verdict.exceeded
+      ? `Your usage has reached this deployment's spend cap (${dollars(spentMicros)} of ${dollars(cap ?? 0)} in the last ${SPEND_CAP_WINDOW_DAYS} days), so this run was not started. An administrator can raise the cap.`
+      : null,
+  };
+}
+
+function dollars(micros: number): string {
+  return `$${(micros / 1_000_000).toFixed(2)}`;
+}
+
 /**
  * Whether a turn nobody started from the browser may run, and the sentence to refuse it with.
  *
- * The HTTP gate (`gate.ts`) applies "Use Bots" and the model allowlist to a browser run. Routines,
- * Run now, responsibilities, follow-ups, group turns, delivery conversations and Slack, Teams and
- * SMS messages never cross it: they run through the shared headless turn runner, which asks here.
- * The allowlist is decided the way the gate decides it before a run: a built-in Bot runs on the
- * deployment's configured model, so that model is known; a remote Bot chooses its own and is
- * checked only by what it streams. Fails closed when the controls cannot be read.
+ * The HTTP gate (`gate.ts`) applies "Use Bots", the model allowlist and the spend cap to a browser
+ * run. Routines, Run now, responsibilities, follow-ups, group turns, delivery conversations and
+ * Slack, Teams and SMS messages never cross it: they run through the shared headless turn runner,
+ * which asks here. The allowlist is decided the way the gate decides it before a run: a built-in
+ * Bot runs on the deployment's configured model, so that model is known; a remote Bot chooses its
+ * own and is checked only by what it streams. Fails closed when the controls cannot be read.
  */
 export async function headlessTurnRefusal(input: {
   ownerUserId: string;
@@ -879,6 +964,24 @@ export async function headlessTurnRefusal(input: {
   try {
     if (!(await controls.capabilityFor(input.ownerUserId, "useBots")))
       return capabilityRefusal("useBots");
+    const spend = await spendCapStatus(controls, input.ownerUserId);
+    if (spend.exceeded) {
+      await recordAuditEvent(controls.deps.auditStore, {
+        eventType: "model.refused",
+        targetType: "agent",
+        targetId: input.agentId,
+        actorUserId: input.ownerUserId,
+        payload: {
+          reason: "spend_cap",
+          capMicros: spend.capMicros,
+          spentMicros: spend.spentMicros,
+          headless: true,
+        },
+      }).catch(() => undefined);
+      return (
+        spend.message ?? "Your usage has reached this deployment's spend cap."
+      );
+    }
     const allowlist = controls.snapshot()?.settings.modelAllowlist;
     if (!allowlist?.enabled) return null;
     const [row] = await controls.deps.database

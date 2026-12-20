@@ -46,6 +46,11 @@ const testNameByMode: Record<ProofMode, string> = {
   "setup-error": "a model that cannot answer costs",
 };
 
+// Each proof spawns a fresh Bun process that imports the full tool-selection fixture graph (aimock,
+// @ag-ui/mastra, drizzle) before it reaches the assertion; several seconds cold on Windows. The
+// default 5s per-test limit is below that, so the proof tests carry an explicit budget.
+const PROOF_TIMEOUT_MS = 60_000;
+
 async function runRestorationProof(mode: ProofMode) {
   const proc = Bun.spawn({
     cmd: [
@@ -136,112 +141,132 @@ function setupResultFrom(stdout: string): unknown {
 }
 
 describe("tool-selection fixture model environment restoration", () => {
-  test("loads the child proof driver inertly during ordinary discovery", async () => {
-    const proof = await runDriverDiscovery();
+  test(
+    "loads the child proof driver inertly during ordinary discovery",
+    async () => {
+      const proof = await runDriverDiscovery();
 
-    expect(proof.exitCode).toBe(0);
-    expect(`${proof.stdout}\n${proof.stderr}`).toContain(
-      "SRA-009 restoration driver is inert without an explicit mode",
-    );
-  });
+      expect(proof.exitCode).toBe(0);
+      expect(`${proof.stdout}\n${proof.stderr}`).toContain(
+        "SRA-009 restoration driver is inert without an explicit mode",
+      );
+    },
+    PROOF_TIMEOUT_MS,
+  );
 
-  test("restores a present model environment after the actual fixture lifecycle", async () => {
-    const proof = await runRestorationProof("present");
+  test(
+    "restores a present model environment after the actual fixture lifecycle",
+    async () => {
+      const proof = await runRestorationProof("present");
 
-    expect(proof.exitCode).toBe(0);
-    expect(restorationResultFrom(proof.stdout)).toEqual({
-      mode: "present",
-      restoredBase: true,
-      restoredKey: true,
-      modelStatus: "resolved",
-      modelTextMatches: true,
-      receivedProbe: true,
-      receivedPathMatches: true,
-      receivedAuthMatches: true,
-      keyStillFixture: false,
-    });
-  });
+      expect(proof.exitCode).toBe(0);
+      expect(restorationResultFrom(proof.stdout)).toEqual({
+        mode: "present",
+        restoredBase: true,
+        restoredKey: true,
+        modelStatus: "resolved",
+        modelTextMatches: true,
+        receivedProbe: true,
+        receivedPathMatches: true,
+        receivedAuthMatches: true,
+        keyStillFixture: false,
+      });
+    },
+    PROOF_TIMEOUT_MS,
+  );
 
-  test("deletes absent model environment entries after the actual fixture lifecycle", async () => {
-    const proof = await runRestorationProof("absent");
+  test(
+    "deletes absent model environment entries after the actual fixture lifecycle",
+    async () => {
+      const proof = await runRestorationProof("absent");
 
-    expect(proof.exitCode).toBe(0);
-    expect(restorationResultFrom(proof.stdout)).toEqual({
-      mode: "absent",
-      baseAbsent: true,
-      keyAbsent: true,
-      keyStillFixture: false,
-    });
-  });
+      expect(proof.exitCode).toBe(0);
+      expect(restorationResultFrom(proof.stdout)).toEqual({
+        mode: "absent",
+        baseAbsent: true,
+        keyAbsent: true,
+        keyStillFixture: false,
+      });
+    },
+    PROOF_TIMEOUT_MS,
+  );
 
-  test("restores the model environment before surfacing actual fixture teardown errors", async () => {
-    const proof = await runRestorationProof("teardown-error");
+  test(
+    "restores the model environment before surfacing actual fixture teardown errors",
+    async () => {
+      const proof = await runRestorationProof("teardown-error");
 
-    expect(proof.exitCode).toBe(1);
-    expect(restorationResultFrom(proof.stdout)).toEqual({
-      mode: "teardown-error",
-      restoredBase: true,
-      restoredKey: true,
-      modelStatus: "resolved",
-      modelTextMatches: true,
-      receivedProbe: true,
-      receivedPathMatches: true,
-      receivedAuthMatches: true,
-      keyStillFixture: false,
-    });
-    expect(lifecycleEventsFrom(proof.stdout)).toEqual([
-      "tool-selection-beforeAll:start",
-      "tool-selection-beforeAll:snapshot",
-      "tool-selection-beforeAll:llm-started",
-      "tool-selection-beforeAll:env-set",
-      "tool-selection-beforeAll:remote-started",
-      "tool-selection-test:early-stop-start",
-      "tool-selection-test:early-stop-settled",
-      "tool-selection-afterAll:stop-start",
-      "tool-selection-afterAll:stop-settled",
-      "tool-selection-afterAll:stop-rejected",
-      "tool-selection-afterAll:env-restored",
-    ]);
-    expect(proof.stderr).toContain("Server not started");
-  });
+      expect(proof.exitCode).toBe(1);
+      expect(restorationResultFrom(proof.stdout)).toEqual({
+        mode: "teardown-error",
+        restoredBase: true,
+        restoredKey: true,
+        modelStatus: "resolved",
+        modelTextMatches: true,
+        receivedProbe: true,
+        receivedPathMatches: true,
+        receivedAuthMatches: true,
+        keyStillFixture: false,
+      });
+      expect(lifecycleEventsFrom(proof.stdout)).toEqual([
+        "tool-selection-beforeAll:start",
+        "tool-selection-beforeAll:snapshot",
+        "tool-selection-beforeAll:llm-started",
+        "tool-selection-beforeAll:env-set",
+        "tool-selection-beforeAll:remote-started",
+        "tool-selection-test:early-stop-start",
+        "tool-selection-test:early-stop-settled",
+        "tool-selection-afterAll:stop-start",
+        "tool-selection-afterAll:stop-settled",
+        "tool-selection-afterAll:stop-rejected",
+        "tool-selection-afterAll:env-restored",
+      ]);
+      expect(proof.stderr).toContain("Server not started");
+    },
+    PROOF_TIMEOUT_MS,
+  );
 
-  test("restores the model environment and stops started mocks before surfacing setup errors", async () => {
-    const proof = await runRestorationProof("setup-error");
+  test(
+    "restores the model environment and stops started mocks before surfacing setup errors",
+    async () => {
+      const proof = await runRestorationProof("setup-error");
 
-    expect(proof.exitCode).toBe(1);
-    expect(restorationResultFrom(proof.stdout)).toEqual({
-      mode: "setup-error",
-      restoredBase: true,
-      restoredKey: true,
-      modelStatus: "resolved",
-      modelTextMatches: true,
-      receivedProbe: true,
-      receivedPathMatches: true,
-      receivedAuthMatches: true,
-      keyStillFixture: false,
-    });
-    expect(setupResultFrom(proof.stdout)).toEqual({
-      mode: "setup-error",
-      llmStopStatus: "fulfilled",
-      remoteStopStatus: "rejected",
-      fixtureListenerStopped: true,
-    });
-    expect(lifecycleEventsFrom(proof.stdout)).toEqual([
-      "tool-selection-beforeAll:start",
-      "tool-selection-beforeAll:snapshot",
-      "tool-selection-beforeAll:llm-started",
-      "tool-selection-beforeAll:env-set",
-      "tool-selection-beforeAll:setup-failure-injected",
-      "tool-selection-beforeAll:setup-catch",
-      "tool-selection-beforeAll:setup-stop-settled",
-      "tool-selection-beforeAll:setup-env-restored",
-      "tool-selection-afterAll:stop-start",
-      "tool-selection-afterAll:stop-settled",
-      "tool-selection-afterAll:stop-rejected",
-      "tool-selection-afterAll:env-restored",
-    ]);
-    expect(proof.stderr).toContain(
-      "SRA-009 synthetic setup failure after env mutation",
-    );
-  });
+      expect(proof.exitCode).toBe(1);
+      expect(restorationResultFrom(proof.stdout)).toEqual({
+        mode: "setup-error",
+        restoredBase: true,
+        restoredKey: true,
+        modelStatus: "resolved",
+        modelTextMatches: true,
+        receivedProbe: true,
+        receivedPathMatches: true,
+        receivedAuthMatches: true,
+        keyStillFixture: false,
+      });
+      expect(setupResultFrom(proof.stdout)).toEqual({
+        mode: "setup-error",
+        llmStopStatus: "fulfilled",
+        remoteStopStatus: "rejected",
+        fixtureListenerStopped: true,
+      });
+      expect(lifecycleEventsFrom(proof.stdout)).toEqual([
+        "tool-selection-beforeAll:start",
+        "tool-selection-beforeAll:snapshot",
+        "tool-selection-beforeAll:llm-started",
+        "tool-selection-beforeAll:env-set",
+        "tool-selection-beforeAll:setup-failure-injected",
+        "tool-selection-beforeAll:setup-catch",
+        "tool-selection-beforeAll:setup-stop-settled",
+        "tool-selection-beforeAll:setup-env-restored",
+        "tool-selection-afterAll:stop-start",
+        "tool-selection-afterAll:stop-settled",
+        "tool-selection-afterAll:stop-rejected",
+        "tool-selection-afterAll:env-restored",
+      ]);
+      expect(proof.stderr).toContain(
+        "SRA-009 synthetic setup failure after env mutation",
+      );
+    },
+    PROOF_TIMEOUT_MS,
+  );
 });

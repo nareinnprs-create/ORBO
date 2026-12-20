@@ -38,6 +38,7 @@ export default function Layout() {
     <Stack screenOptions={{ headerBackTitle: "Back" }}>
       <Stack.Screen name="index" options={{ title: "ORBO" }} />
       <Stack.Screen name="conversation" options={{ title: "Conversation" }} />
+      <Stack.Screen name="voice" options={{ title: "Voice call" }} />
       <Stack.Screen name="group" options={{ title: "Group" }} />
       <Stack.Screen name="new" options={{ title: "New conversation" }} />
       <Stack.Screen name="approvals" options={{ title: "Approval inbox" }} />

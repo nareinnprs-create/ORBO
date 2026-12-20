@@ -163,6 +163,7 @@ async function emitProgress(payload: ProgressEvent) {
   });
 }
 
+// The wizard drives real user-event typing and rendering across several steps; each case gets a budget above Bun's 5s default so a loaded CI runner does not time out mid-interaction.
 test("installation shows its active stage immediately and advances elapsed time", async () => {
   const { view, preparation } = await beginPendingInstallation();
   const engine = within(

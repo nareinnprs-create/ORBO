@@ -146,14 +146,17 @@ describe("backup script (D7)", () => {
     expect(script).toContain("grep -E '^[0-9]{8}T[0-9]{6}Z$'");
   });
 
-  test("script passes bash -n syntax check", () => {
-    // Skip hosts without bash; on Windows the inbox WSL stub is not a shell that runs a script.
-    if (process.platform === "win32") return;
-    const bash = Bun.which("bash");
-    if (!bash) return;
-    const result = Bun.spawnSync([bash, "-n", "scripts/backup.sh"], {
-      cwd: fileURLToPath(new URL("../..", import.meta.url)),
-    });
-    expect(result.exitCode).toBe(0);
-  });
+  // Windows CI runners carry no bash (the inbox bash.exe is a WSL stub, not a shell that runs a
+  // script), and a host without bash cannot run this check; POSIX platforms run it.
+  test.skipIf(process.platform === "win32")(
+    "script passes bash -n syntax check",
+    () => {
+      const bash = Bun.which("bash");
+      if (!bash) return;
+      const result = Bun.spawnSync([bash, "-n", "scripts/backup.sh"], {
+        cwd: fileURLToPath(new URL("../..", import.meta.url)),
+      });
+      expect(result.exitCode).toBe(0);
+    },
+  );
 });

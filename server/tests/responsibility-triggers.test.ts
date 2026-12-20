@@ -1,9 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { spawnSync } from "node:child_process";
-import { createHash, createHmac, createSign } from "node:crypto";
-import { mkdtempSync, readFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import {
+  createHash,
+  createHmac,
+  createSign,
+  generateKeyPairSync,
+} from "node:crypto";
 import {
   createEmailTriggerRoutes,
   createSnsVerifier,
@@ -38,16 +39,14 @@ import type { ResponsibilityEvent } from "../src/responsibilities/types";
 const TRIGGER_ID = "5b0f5a36-8f3e-4b0e-9f53-0a4c1d1e2f30";
 const NOW = 1_790_000_000_000;
 
-/** Independent implementation of the HMAC, to cross-check ours against OpenSSL's CLI. */
-function opensslHmacHex(secret: string, data: string) {
-  const out = spawnSync(
-    "openssl",
-    ["dgst", "-sha256", "-hmac", secret, "-hex"],
-    {
-      input: data,
-    },
-  );
-  return out.stdout.toString().trim().split(" ").pop() ?? "";
+/**
+ * Independent HMAC-SHA256 over the raw body, cross-checking the verifiers below.
+ *
+ * This was a call to the `openssl` CLI, which Windows CI runners do not carry. Node's crypto is the
+ * same primitive without a shell-out: lowercase hex digest over the secret as UTF-8.
+ */
+function hmacSha256Hex(secret: string, data: string) {
+  return createHmac("sha256", secret).update(data).digest("hex");
 }
 
 describe("vendor signature schemes", () => {
@@ -93,11 +92,11 @@ describe("vendor signature schemes", () => {
       ),
     ).toBe(true);
   });
-  test("Linear, Sentry and PagerDuty match OpenSSL's HMAC-SHA256 over the raw body", () => {
+  test("Linear, Sentry and PagerDuty match an independent HMAC-SHA256 over the raw body", () => {
     const secret = "lin_wh_fixture";
     const body =
       '{"action":"create","type":"Issue","data":{"id":"1"},"webhookTimestamp":1}';
-    const hex = opensslHmacHex(secret, body);
+    const hex = hmacSha256Hex(secret, body);
     expect(hex).toMatch(/^[0-9a-f]{64}$/);
     expect(verifyLinearSignature(secret, body, hex)).toBe(true);
     expect(verifyLinearSignature(secret, body, hex.replace(/.$/, "0"))).toBe(
@@ -579,24 +578,15 @@ describe("Slack triggers", () => {
 });
 
 describe("inbound email via SES -> SNS", () => {
-  const dir = mkdtempSync(join(tmpdir(), "sns-"));
-  spawnSync("openssl", [
-    "req",
-    "-x509",
-    "-newkey",
-    "rsa:2048",
-    "-nodes",
-    "-days",
-    "1",
-    "-keyout",
-    join(dir, "key.pem"),
-    "-out",
-    join(dir, "cert.pem"),
-    "-subj",
-    "/CN=sns.us-east-1.amazonaws.com",
-  ]);
-  const key = readFileSync(join(dir, "key.pem"), "utf8");
-  const cert = readFileSync(join(dir, "cert.pem"), "utf8");
+  // A throwaway RSA key generated in-process. This used to shell out to `openssl req -x509` to write
+  // key.pem/cert.pem, which Windows CI runners do not carry. The SNS verifier accepts a PEM public
+  // key as well as a certificate, and that is all these fixtures need: the signature check uses the
+  // key, and the certificate host check is covered by the tampering test below.
+  const { privateKey, publicKey } = generateKeyPairSync("rsa", {
+    modulusLength: 2048,
+  });
+  const key = privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+  const cert = publicKey.export({ type: "spki", format: "pem" }).toString();
   const TOPIC = "arn:aws:sns:us-east-1:123456789012:orbo-inbound";
   const CERT_URL =
     "https://sns.us-east-1.amazonaws.com/SimpleNotificationService-fixture.pem";

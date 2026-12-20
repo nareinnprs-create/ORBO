@@ -91,31 +91,36 @@ describe("optional workload identity endpoint", () => {
     }
   });
 
-  test("a configured Unix socket still reaches the client and caches issued metadata", async () => {
-    const directory = await mkdtemp(join(tmpdir(), "identity-"));
-    const socket = join(directory, "api.sock");
-    const server = createServer();
-    try {
-      await new Promise<void>((resolve, reject) => {
-        server.once("error", reject);
-        server.listen(socket, resolve);
-      });
-      const { result, stderr } = await lookup(socket);
-      expect(result.clients).toBe(1);
-      expect(result.address).toBe(`unix://${socket}`);
-      expect(result.first).toEqual({
-        spiffeId: "spiffe://test.invalid/bot/probe",
-        issued: 1,
-      });
-      expect(result.second).toEqual(result.first);
-      expect(stderr).toBe("");
-      const failed = await lookup(socket, "error");
-      expect(failed.result.first).toBeNull();
-      expect(failed.result.clients).toBe(1);
-      expect(failed.stderr).toContain("was issued no identity");
-    } finally {
-      await new Promise<void>((resolve) => server.close(() => resolve()));
-      await rm(directory, { recursive: true, force: true });
-    }
-  });
+  // AF_UNIX socket paths are not portable to Windows (node:net rejects a filesystem path there), and
+  // the workload identity endpoint is a Unix-domain socket by contract; POSIX platforms run this.
+  test.skipIf(process.platform === "win32")(
+    "a configured Unix socket still reaches the client and caches issued metadata",
+    async () => {
+      const directory = await mkdtemp(join(tmpdir(), "identity-"));
+      const socket = join(directory, "api.sock");
+      const server = createServer();
+      try {
+        await new Promise<void>((resolve, reject) => {
+          server.once("error", reject);
+          server.listen(socket, resolve);
+        });
+        const { result, stderr } = await lookup(socket);
+        expect(result.clients).toBe(1);
+        expect(result.address).toBe(`unix://${socket}`);
+        expect(result.first).toEqual({
+          spiffeId: "spiffe://test.invalid/bot/probe",
+          issued: 1,
+        });
+        expect(result.second).toEqual(result.first);
+        expect(stderr).toBe("");
+        const failed = await lookup(socket, "error");
+        expect(failed.result.first).toBeNull();
+        expect(failed.result.clients).toBe(1);
+        expect(failed.stderr).toContain("was issued no identity");
+      } finally {
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+        await rm(directory, { recursive: true, force: true });
+      }
+    },
+  );
 });

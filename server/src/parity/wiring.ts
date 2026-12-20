@@ -38,6 +38,7 @@ import {
   createWorkflowRoutes,
   createWorkflowStore,
   type WorkflowSkillStore,
+  type WorkflowTurnRunner,
 } from "./workflows";
 import {
   createWorktreeRoutes,
@@ -61,6 +62,8 @@ export type ParityDeps = {
   worktreeRunner?: WorktreeRunner;
   /** Skills store the workflow/hook definitions mirror into. */
   skills?: WorkflowSkillStore;
+  /** Turn runner a workflow step / hook action executes through. */
+  workflowRunner?: WorkflowTurnRunner;
   /** Per-owner concurrency cap override for the dashboard. */
   maxRunning?: DashboardRoutesDeps["maxRunning"];
   /** Thread reader for `/compact` when the request carries no messages. */
@@ -69,8 +72,9 @@ export type ParityDeps = {
 
 export function buildParity(deps: ParityDeps) {
   const complete = deps.complete;
+  const planStore = createPlanStore(deps.database);
   const plan: PlanRoutesDeps = {
-    store: createPlanStore(deps.database),
+    store: planStore,
     ...(deps.auditStore ? { auditStore: deps.auditStore } : {}),
     ...(deps.ledger ? { ledger: deps.ledger } : {}),
     ...(complete
@@ -129,6 +133,7 @@ export function buildParity(deps: ParityDeps) {
     store: createWorkflowStore(deps.database),
     ...(deps.auditStore ? { auditStore: deps.auditStore } : {}),
     ...(deps.skills ? { skills: deps.skills } : {}),
+    ...(deps.workflowRunner ? { runTurn: deps.workflowRunner } : {}),
   };
 
   const sideQuestion: SideQuestionRoutesDeps = {
@@ -145,6 +150,9 @@ export function buildParity(deps: ParityDeps) {
 
   return {
     plan,
+    /** G1: plan-mode lookup for a chat thread (a `plan_runs` row with source `chat`). */
+    planModeForThread: (ownerUserId: string, threadId: string) =>
+      planStore.planModeForThread(ownerUserId, threadId),
     subagents,
     worktrees,
     dashboard,

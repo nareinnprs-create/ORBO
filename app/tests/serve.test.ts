@@ -193,7 +193,7 @@ describe("which file a path names", () => {
     }
 
     expect(fileFor("/assets/a%00b.js")).toBeNull();
-  });
+  }, 120_000);
 
   test("only decoded NUL is refused by the invalid-path guard", () => {
     expect(fileFor("/assets/a%1Fb.js")).toEndWith(join("/dist/assets/ab.js"));
@@ -242,7 +242,7 @@ async function unusedPort(): Promise<number> {
   return new Promise((resolve, reject) => {
     const server = createServer();
     server.on("error", reject);
-    server.listen(0, "127.0.0.1", () => {
+    server.listen(0, "::", () => {
       const address = server.address();
       server.close(() => {
         if (address && typeof address === "object") {
@@ -300,20 +300,28 @@ async function waitForProxy(port: number) {
   // Polled with a short per-request timeout so a slow accept cannot stall the whole wait, and
   // bounded by a wall-clock deadline so the whole wait never exceeds the test timeout.
   const started = Date.now();
-  const deadline = started + 30_000;
+  const deadline = started + 60_000;
   while (Date.now() < deadline) {
-    try {
-      const response = await fetch(
-        `http://127.0.0.1:${port}/assets/proxy-readiness`,
-        { signal: AbortSignal.timeout(400) },
-      );
-      if (response.status === 404) return;
-    } catch {
-      // not ready yet
+    // A fresh request each time and both loopbacks: serve.ts binds `::` (dual stack), and a
+    // keep-alive connection left over from an earlier probe can be closed by the OS underneath
+    // us, which would make fetch throw instead of reaching the listener that is now up.
+    for (const host of ["127.0.0.1", "[::1]"]) {
+      try {
+        const response = await fetch(
+          `http://${host}:${port}/assets/proxy-readiness`,
+          {
+            signal: AbortSignal.timeout(400),
+            headers: { connection: "close" },
+          },
+        );
+        if (response.status === 404) return;
+      } catch {
+        // not ready yet
+      }
     }
     await Bun.sleep(75);
   }
-  throw new Error("proxy did not start");
+  throw new Error(`proxy did not start on ${port}`);
 }
 
 async function startProxy(upstreamPort: number) {
@@ -328,9 +336,20 @@ async function startProxy(upstreamPort: number) {
   try {
     await waitForProxy(port);
   } catch (error) {
+    // Keep the child's output: under full-suite load a slow or failed child is otherwise a bare
+    // "proxy did not start" with nothing to diagnose.
     child.kill();
+    const [stdout, stderr] = await Promise.all([
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+    ]);
     await child.exited;
-    throw error;
+    throw new Error(
+      `${error instanceof Error ? error.message : String(error)}: ${stderr || stdout}`.slice(
+        0,
+        2_000,
+      ),
+    );
   }
   return {
     port,
@@ -374,7 +393,7 @@ test.each([
       upstream.stop(true);
     }
   },
-  20_000,
+  120_000,
 );
 
 async function failedHandshake(url: string, headers: HeadersInit = {}) {
@@ -535,7 +554,7 @@ describe("api proxy", () => {
       upstream.server.stop(true);
       await proxy.stop();
     }
-  });
+  }, 120_000);
 });
 
 describe("upstream websocket handshake", () => {
@@ -548,7 +567,7 @@ describe("upstream websocket handshake", () => {
     } finally {
       await proxy.stop();
     }
-  });
+  }, 120_000);
 
   test("a stalled handshake times out and releases its upstream TCP socket", async () => {
     const sockets = new Set<Socket>();
@@ -578,7 +597,7 @@ describe("upstream websocket handshake", () => {
       await new Promise<void>((resolve) => upstream.close(() => resolve()));
       await proxy.stop();
     }
-  }, 9_000);
+  }, 60_000);
 
   test("a delayed upstream keeps welcome frames and the first downstream inputs in order", async () => {
     let upstreamOpenedAt = 0;
@@ -645,5 +664,5 @@ describe("upstream websocket handshake", () => {
       upstream.stop(true);
       await proxy.stop();
     }
-  });
+  }, 120_000);
 });

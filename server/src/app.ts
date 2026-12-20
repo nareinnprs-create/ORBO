@@ -20,8 +20,10 @@ import { createSpendRoutes } from "./admin/spend-routes";
 import { createSsoWizardRoutes } from "./admin/sso-wizard";
 import {
   authoriseAgentCall,
+  type CallVerdict,
   parseAgentToolCallInput,
   type RunAssertion,
+  readRunAssertion,
   sameToken,
 } from "./agents/callback-token";
 import { computerAccessCheck } from "./agents/computer-access";
@@ -66,6 +68,11 @@ import {
   createPasskeyRoutes,
 } from "./auth/passkey-routes";
 import type { PasskeyStore, PasskeyVerifier } from "./auth/passkeys";
+import {
+  resolveServiceAccount,
+  serviceAccountRefusal,
+  serviceAccountTokenFrom,
+} from "./auth/service-account";
 import {
   createAttachmentRoutes,
   createChannelAttachmentRoutes,
@@ -699,6 +706,16 @@ export function createApp(
   passkeyStore?: PasskeyStore,
   /** G39 WebAuthn verifier; absent refuses every registration/assertion rather than trusting one. */
   passkeyVerifier?: PasskeyVerifier,
+  /**
+   * G39: issue a Better Auth session for a verified passkey sign-in. Absent leaves the verify route
+   * answering 501 after a valid assertion (the challenge/credential are still checked).
+   */
+  passkeyCompleteSignIn?: (input: {
+    userId: string;
+    request: Request;
+  }) => Promise<Record<string, unknown> | null>,
+  /** G39: resolve a sign-in email to its user id so the challenge names the account's credentials. */
+  findUserIdByEmail?: (email: string) => Promise<string | null>,
 ) {
   const app = new Hono<{ Variables: AppVariables }>();
   mountDesktopConnectionFailure(app, desktopHostToken);
@@ -962,10 +979,21 @@ export function createApp(
         publicUrl: config.publicUrl,
         ...(passkeyVerifier ? { verifier: passkeyVerifier } : {}),
         ...(auditStore ? { auditStore } : {}),
+        ...(passkeyCompleteSignIn
+          ? { completeSignIn: passkeyCompleteSignIn }
+          : {}),
+        ...(findUserIdByEmail ? { findUserIdByEmail } : {}),
       }
     : undefined;
-  if (passkeyDeps)
-    app.route("/api/passkeys", createPasskeyRoutes(passkeyDeps, requireUser));
+  // G39: named sign-in resolves the account's credentials for the options; the lookup reads the
+  // deployment's users table directly when the caller did not supply one (and a database exists).
+  // `createApp` has no `database` parameter; the caller passes `findUserIdByEmail` instead.
+  const passkeyDepsWithLookup = passkeyDeps;
+  if (passkeyDepsWithLookup)
+    app.route(
+      "/api/passkeys",
+      createPasskeyRoutes(passkeyDepsWithLookup, requireUser),
+    );
   // G37: a signed-in person's own usage bar and upgrade hint (read-only; writes stay admin-only).
   if (enterpriseSettings && governanceStore)
     app.route(
@@ -1811,10 +1839,10 @@ export function createApp(
 
   // G39: the sandbox passkey proxy a Bot's page uses; mounted after `canUseBot` so it can check
   // the Bot is the caller's own.
-  if (passkeyDeps)
+  if (passkeyDepsWithLookup)
     app.route(
       "/api/computers/passkey",
-      createPasskeyProxyRoutes(passkeyDeps, requireUser, canUseBot),
+      createPasskeyProxyRoutes(passkeyDepsWithLookup, requireUser, canUseBot),
     );
 
   // The Bot computer. Acting on a page needs the gateway and the policy it enforces, so both arrive
@@ -2385,7 +2413,17 @@ export function createApp(
   if (coworker?.research)
     app.route(
       "/api/research",
-      createResearchRoutes(coworker.research, requireUser),
+      createResearchRoutes(
+        coworker.research,
+        requireUser,
+        // G38: a research-scoped service account may run and read its own research tasks.
+        enterpriseSettings
+          ? {
+              settings: enterpriseSettings,
+              ...(auditStore ? { auditStore } : {}),
+            }
+          : undefined,
+      ),
     );
 
   /*
@@ -2514,14 +2552,51 @@ export function createApp(
         run?: unknown;
       } | null;
 
-      const verdict = await authoriseAgentCall({
-        presented: context.req.header("x-orbo-agent-token") ?? "",
-        run: body?.run,
-        encryptionKey: config.keyEncryptionKey,
-        legacyToken,
-        lookup: async (hash) =>
-          (await agentProfileStore?.agentForCallbackToken(hash)) ?? null,
-      });
+      /*
+       * G38: a `tools`-scoped service account may call back with its bearer token. The Bot and the
+       * person still come from the signed run assertion (a service account cannot invent them);
+       * the account only has to hold the scope, and its authentication is already on the trail.
+       */
+      const serviceToken = serviceAccountTokenFrom(context.req.raw.headers);
+      let verdict: CallVerdict | null = null;
+      if (serviceToken && enterpriseSettings) {
+        const account = await resolveServiceAccount(
+          enterpriseSettings,
+          context.req.raw.headers,
+          auditStore,
+        );
+        const refusal = serviceAccountRefusal(account, "tools");
+        if (refusal || !account) {
+          return context.json({ error: refusal ?? "Refused." }, 401);
+        }
+        const assertion = readRunAssertion(body?.run, config.keyEncryptionKey);
+        if (!assertion) {
+          return context.json({ error: "Not authorised." }, 401);
+        }
+        // The acting identity is the service account; the Bot and person stay the assertion's.
+        context.set("actor", {
+          id: `service-account:${account.id}`,
+          email: `${account.name} (service account)`,
+          name: account.name,
+          role: "user",
+        });
+        verdict = {
+          ok: true,
+          botId: assertion.botId,
+          actorId: assertion.actorId,
+          initiator: assertion.initiator,
+          run: assertion,
+        };
+      } else {
+        verdict = await authoriseAgentCall({
+          presented: context.req.header("x-orbo-agent-token") ?? "",
+          run: body?.run,
+          encryptionKey: config.keyEncryptionKey,
+          legacyToken,
+          lookup: async (hash) =>
+            (await agentProfileStore?.agentForCallbackToken(hash)) ?? null,
+        });
+      }
       if (!verdict.ok) {
         /*
          * Recorded, because this is a boundary being held and every other one here leaves a row.
@@ -2560,6 +2635,22 @@ export function createApp(
       const parsedCall = parseAgentToolCallInput(body);
       if (!parsedCall.ok) {
         return context.json({ error: parsedCall.error }, 400);
+      }
+      // G38: a service account's tool call leaves its own row naming the account and the tool.
+      if (serviceToken && enterpriseSettings && auditStore) {
+        await recordAuditEvent(auditStore, {
+          eventType: "service_account.tool_called",
+          targetType: "mcp_tool",
+          targetId: parsedCall.value.ref.slice(0, 120),
+          actorUserId: context.var.actor.id,
+          initiator: DEPLOYMENT_INITIATOR,
+          payload: {
+            account: context.var.actor.id,
+            botId: verdict.botId,
+            actorId: verdict.actorId,
+            tool: parsedCall.value.ref,
+          },
+        }).catch(() => undefined);
       }
 
       try {

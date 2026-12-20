@@ -36,9 +36,10 @@ cd desktop
 APPLE_SIGNING_IDENTITY=- bun run tauri build --config src-tauri/tauri.build-version.conf.json --bundles dmg
 ```
 
-That builds the runner's own architecture (arm64). Add `--target x86_64-apple-darwin` for the
-Intel build. Desktop CI builds both, one dmg per Mac architecture, and the release publishes
-each.
+That builds the machine's own architecture. Desktop CI builds one dmg per Mac architecture on a
+native runner each: `macos-latest` (Apple silicon arm64) and `macos-13` (Intel x86_64), and the
+release publishes each. To build the Intel dmg from an Apple silicon Mac locally, add
+`--target x86_64-apple-darwin` after `rustup target add x86_64-apple-darwin`.
 
 Desktop CI builds per-OS bundles from the same tree: `dmg` for arm64 and Intel Macs,
 `msi` on Windows, `appimage` + `deb` on Linux. The protected Windows
@@ -127,7 +128,8 @@ A job added to `ci.yml` is covered by it without anybody updating a list.
 | `types (orbo-computer)`, `types (supervisor)` | a type error in either deployable package, each checked on its own install |
 | `native types` | a type error in the `mobile` app, which installs from its own npm lockfile |
 | `computer (real browser)` | the orbo-computer behaviour only a real Chromium shows, such as a password reaching the snapshot a model reads, a session cookie lost on restart, or WebRTC leaving around the egress filter |
-| `tests` | a decision made wrongly, in isolation |
+| `tests (linux-x64)` | a decision made wrongly, in isolation; the required full suite, on every PR |
+| `tests (windows-x64)`, `tests (macos-x64)`, `tests (macos-arm64)` | the same full suite on the other three targets; `full-ci` label, main, release, `workflow_dispatch` (see `docs/ci-matrix.md`) |
 | `chart` | a Helm values file that renders a server which cannot start, across the self-hosted, EKS, EKS sandbox, GKE and AKS targets |
 | `python harness regressions` | a provider-boundary regression in the Python Bot harnesses |
 | `startup (macos-latest)`, `startup (windows-latest)` | the app's serve-or-build cache deciding wrongly on macOS or Windows |

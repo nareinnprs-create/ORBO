@@ -116,6 +116,17 @@ struct RecoveryRequired {
 /// the loop when the app is quitting.
 struct PresenceStop(std::sync::Arc<std::sync::atomic::AtomicBool>);
 
+/// G41: the update loop's stop flag and the last state it reported. Managed on the app so the
+/// window can ask (`update_state`) and the exit handler can end the loop.
+struct UpdateControl {
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    state: std::sync::Mutex<orbo_desktop_lib::update::UpdateState>,
+}
+
+/// G36: the macOS Messages bridge, running on loopback while the app is up.
+#[cfg(target_os = "macos")]
+struct IMessageBridge(orbo_desktop_lib::imessage::RunningBridge);
+
 /// Callers serialize eligibility and any navigation with `startup`. A failed Start may advance
 /// the host generation while reclaiming survivors; that does not resolve their recovery state.
 fn recovery_required(shell: &Shell, root: &Path) -> bool {
@@ -2764,6 +2775,60 @@ fn imessage_send(handle: String, text: String) -> imessage::IMessageResult {
     imessage::send(&handle, &text)
 }
 
+/// G41: the update state the window shows ("update available", "downloading", "ready", …).
+/// Synchronous and lock-only: safe to call from the window before any update loop exists.
+#[tauri::command]
+fn update_state(app: tauri::AppHandle) -> orbo_desktop_lib::update::UpdateState {
+    app.state::<UpdateControl>().state.lock().unwrap().clone()
+}
+
+/// G41: check the configured manifest now (the tray / about screen's "Check for updates").
+/// Answers the state after the check; when `ORBO_UPDATE_URL` is unset this is `Disabled` and
+/// makes no request. The HTTP call runs on the blocking pool so the window never stalls.
+#[tauri::command]
+async fn check_for_update(
+    app: tauri::AppHandle,
+) -> orbo_desktop_lib::update::UpdateState {
+    let state = app.state::<UpdateControl>();
+    let env: std::collections::BTreeMap<String, String> = std::env::vars().collect();
+    let Some(url) = orbo_desktop_lib::update::configured_url(&env) else {
+        return orbo_desktop_lib::update::UpdateState::default();
+    };
+    let current = env!("CARGO_PKG_VERSION");
+    let platform = orbo_desktop_lib::update::this_platform();
+    let outcome = tauri::async_runtime::spawn_blocking(move || {
+        orbo_desktop_lib::update::check_for_update(
+            &orbo_desktop_lib::update::HttpFetcher,
+            &url,
+            current,
+            &platform,
+        )
+    })
+    .await
+    .unwrap_or_else(|error| Err(format!("the update check did not run: {error}")));
+    let next = match outcome {
+        Ok(orbo_desktop_lib::update::CheckOutcome::Available(update)) => {
+            orbo_desktop_lib::update::UpdateState {
+                phase: orbo_desktop_lib::update::UpdatePhase::Available,
+                version: Some(update.version),
+                error: None,
+            }
+        }
+        Ok(_) => orbo_desktop_lib::update::UpdateState {
+            phase: orbo_desktop_lib::update::UpdatePhase::Idle,
+            version: None,
+            error: None,
+        },
+        Err(error) => orbo_desktop_lib::update::UpdateState {
+            phase: orbo_desktop_lib::update::UpdatePhase::Failed,
+            version: None,
+            error: Some(error),
+        },
+    };
+    *state.state.lock().unwrap() = next.clone();
+    next
+}
+
 async fn ask_the_bot_inner(root: PathBuf, question: String) -> Result<String, Problem> {
     // The addresses come from the file and the token from the credential store, which is where
     // this run put it. Asked for together, because one without the other cannot ask anything.
@@ -3850,6 +3915,9 @@ fn main() {
             ask_the_bot,
             // G36: the macOS Messages hook; answers `available: false` on every other platform.
             imessage_send,
+            // G41: the idle auto-update state and its manual check.
+            update_state,
+            check_for_update,
         ])
         // A packaged application is not a browser tab. Left alone, WebView2 answers a right-click
         // with Back, Refresh, Save as and Print: Back walks the window out of ORBO with nothing
@@ -3970,6 +4038,83 @@ fn main() {
                 );
             });
             app.manage(PresenceStop(presence_stop));
+
+            /*
+             * G41: idle auto-update. Default-off: with `ORBO_UPDATE_URL` unset the loop reports
+             * `Disabled` and makes no request. When set, it checks the manifest, downloads and
+             * verifies the installer, and installs it only once `IdleUpdate` says the person has
+             * been idle for five minutes. The window hears every state on `update:state`.
+             */
+            let update_stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            app.manage(UpdateControl {
+                stop: std::sync::Arc::clone(&update_stop),
+                state: std::sync::Mutex::new(orbo_desktop_lib::update::UpdateState::default()),
+            });
+            let update_app = app.handle().clone();
+            let update_stop_for_thread = std::sync::Arc::clone(&update_stop);
+            let env: std::collections::BTreeMap<String, String> = std::env::vars().collect();
+            if orbo_desktop_lib::update::configured_url(&env).is_some() {
+                std::thread::spawn(move || {
+                    let fetcher = orbo_desktop_lib::update::HttpFetcher;
+                    let current = env!("CARGO_PKG_VERSION");
+                    let destination = update_app
+                        .path()
+                        .app_cache_dir()
+                        .unwrap_or_else(|_| std::env::temp_dir().join("orbo-updates"));
+                    let mut wait = |duration: std::time::Duration| {
+                        let deadline = std::time::Instant::now() + duration;
+                        while std::time::Instant::now() < deadline {
+                            if update_stop_for_thread.load(std::sync::atomic::Ordering::SeqCst) {
+                                return;
+                            }
+                            std::thread::sleep(std::time::Duration::from_millis(250));
+                        }
+                    };
+                    loop {
+                        if update_stop_for_thread.load(std::sync::atomic::Ordering::SeqCst) {
+                            return;
+                        }
+                        // A fresh idle gate per check; the loop's Ready state is the "downloaded
+                        // and verified" signal, and the install waits for the idle predicate.
+                        let idle = always_on::IdleUpdate::new(std::time::Instant::now());
+                        orbo_desktop_lib::update::run_update_loop(
+                            &env,
+                            current,
+                            &destination,
+                            &|state| {
+                                if let Ok(mut held) = update_app.state::<UpdateControl>().state.lock() {
+                                    *held = state.clone();
+                                }
+                                let _ = update_app.emit("update:state", state);
+                            },
+                            &fetcher,
+                            idle,
+                            &mut wait,
+                        );
+                        // Re-check every six hours; the loop above only runs once per manifest.
+                        wait(orbo_desktop_lib::update::CHECK_INTERVAL);
+                    }
+                });
+            }
+
+            /*
+             * G36: the macOS Messages host bridge. The server posts `{ to, text }` to
+             * `ORBO_DESKTOP_IMESSAGE_URL` (loopback, bearer `ORBO_DESKTOP_HOST_TOKEN`). Only macOS
+             * can send; elsewhere the bridge is not started and the server keeps the guarded 503.
+             */
+            #[cfg(target_os = "macos")]
+            {
+                let env: std::collections::BTreeMap<String, String> = std::env::vars().collect();
+                if let Some(token) = imessage::bridge_token(&env) {
+                    match imessage::start(token, None) {
+                        Ok(bridge) => {
+                            eprintln!("[imessage] bridge listening at {}", bridge.url);
+                            app.manage(IMessageBridge(bridge));
+                        }
+                        Err(error) => eprintln!("[imessage] bridge could not start: {error}"),
+                    }
+                }
+            }
 
             // The same three items on the window itself, because the tray cannot be relied on and
             // Stop lives nowhere else.

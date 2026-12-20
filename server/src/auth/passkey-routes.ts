@@ -36,6 +36,12 @@ const registerFinishInput = z.strictObject({
 const assertionPageInput = z.strictObject({
   botId: z.string().trim().min(1).max(200),
   origin: z.string().trim().min(1).max(500),
+  /**
+   * A signed assertion response (the real verifier's `assert` input). When present the proxy
+   * verifies it with the stored credential; when absent the verifier must be able to sign the
+   * page's challenge itself (the injected test seam).
+   */
+  response: z.unknown().optional(),
   publicKey: z.strictObject({
     challenge: z.string().min(1).max(500),
     rpId: z.string().max(300).optional(),
@@ -159,19 +165,21 @@ export function createPasskeyRoutes(
         404,
       );
     }
-    // A discoverable challenge was stored under the sign-in marker; try the owner first and the
-    // marker second, so neither an emailed nor a discoverable challenge can be replayed.
-    const consumed =
-      (await deps.store.consumeChallenge({
-        userId: credentials.userId,
-        purpose: "assert",
-        challenge: body.challenge,
-      })) ??
-      (await deps.store.consumeChallenge({
-        userId: `sign-in:discoverable`,
-        purpose: "assert",
-        challenge: body.challenge,
-      }));
+    // A sign-in challenge is issued before the credential is named, so it is consumed by the
+    // challenge alone (single use, whoever it was issued for). Stores that predate the sign-in
+    // lookup fall back to the per-user/marker lookup so a custom store still works.
+    const consumed = deps.store.consumeSignInChallenge
+      ? await deps.store.consumeSignInChallenge(body.challenge)
+      : ((await deps.store.consumeChallenge({
+          userId: credentials.userId,
+          purpose: "assert",
+          challenge: body.challenge,
+        })) ??
+        (await deps.store.consumeChallenge({
+          userId: `sign-in:discoverable`,
+          purpose: "assert",
+          challenge: body.challenge,
+        })));
     if (!consumed) {
       return context.json(
         {
@@ -191,7 +199,17 @@ export function createPasskeyRoutes(
     if (!verified) {
       return context.json({ error: "The passkey could not be verified." }, 401);
     }
-    await deps.store.touch(credentials.id, verified.counter);
+    // A stored counter that goes backwards is a cloned authenticator: refuse rather than trust it.
+    // Counters of zero are authenticators that do not keep one (some passkey providers), so only a
+    // non-zero stored counter can regress.
+    if (credentials.counter > 0 && verified.counter < credentials.counter) {
+      return context.json({ error: "The passkey could not be verified." }, 401);
+    }
+    // Authenticators that keep no counter report 0 on every assertion; never regress a stored one.
+    await deps.store.touch(
+      credentials.id,
+      verified.counter > 0 ? verified.counter : credentials.counter,
+    );
     const answer = deps.completeSignIn
       ? await deps.completeSignIn({
           userId: credentials.userId,
@@ -203,6 +221,14 @@ export function createPasskeyRoutes(
         { error: "This deployment has no session issuer for passkey sign-in." },
         501,
       );
+    }
+    // A real session issuer returns the signed session cookie; a test seam may return JSON only.
+    const setCookie = answer.setCookie;
+    if (typeof setCookie === "string" && setCookie) {
+      const { setCookie: _cookie, ...rest } = answer;
+      return context.json({ verified: true, ...rest }, 200, {
+        "set-cookie": setCookie,
+      });
     }
     return context.json({ verified: true, ...answer });
   });
@@ -422,12 +448,36 @@ export function createPasskeyProxyRoutes(
         challenge,
         credentialId: credential.credentialId,
         publicKey: credential.publicKey,
-        response: parsed.data.publicKey,
+        // A signed assertion response when the caller supplies one; otherwise the page's options
+        // (a signing-capable verifier answers with the assertion over them).
+        response: parsed.data.response ?? parsed.data.publicKey,
         expectedOrigin: consumed.origin,
         rpId: consumed.rpId,
       });
       if (!verified) continue;
       if (!verified.assertion) {
+        // The proof held but the verifier cannot produce the assertion the page needs; a
+        // signing-capable verifier (or a supplied assertion) is what answers a page.
+        if (verifier.sign && parsed.data.response === undefined) {
+          const signed = await verifier.sign({
+            challenge,
+            credentialId: credential.credentialId,
+            publicKey: credential.publicKey,
+            origin: consumed.origin,
+            rpId: consumed.rpId,
+          });
+          if (signed) {
+            await deps.store.touch(credential.id, verified.counter);
+            await writePasskeyAudit(
+              deps.auditStore,
+              actor.id,
+              "passkey.assertion_served",
+              credential.id,
+              { botId: parsed.data.botId, origin },
+            );
+            return context.json(signed);
+          }
+        }
         lastFailure = 501;
         continue;
       }

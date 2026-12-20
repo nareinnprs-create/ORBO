@@ -4,6 +4,8 @@ import type { AbstractAgent } from "@ag-ui/client";
 import { serve } from "bun";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
+import type { AttachmentPart } from "../../shared/attachments";
+import { attachmentUrl, classifyAttachment } from "../../shared/attachments";
 import { COMPUTER_GUIDANCE } from "../../shared/bot-prompt";
 import { DICTATION_HTTP_IDLE_SECONDS } from "../../shared/dictation";
 import { buildResponsibilityTurn } from "../../shared/responsibility-turn";
@@ -87,14 +89,18 @@ import {
   recordAuditEvent,
 } from "./audit";
 import { startRetentionSweeps } from "./audit-retention";
-import { createAuth } from "./auth";
+import {
+  createAuth,
+  createPasskeySessionIssuer,
+  type PasskeySessionIssuer,
+} from "./auth";
 import { DEV_ACTOR, initializeDevActorUser } from "./auth/dev-actor";
 import type { AuthService } from "./auth/guards";
 import { createRoleRepository } from "./auth/guards";
 import { createIdentityProviderStore } from "./auth/identity-provider-store";
 import { createOrganizationAuth } from "./auth/organization";
 import { organizationUserStore } from "./auth/organization-store";
-import { createPasskeyStore } from "./auth/passkeys";
+import { createPasskeyStore, createWebAuthnVerifier } from "./auth/passkeys";
 import type { ORBORole } from "./auth/roles";
 import {
   loadAttachmentForTurn,
@@ -169,6 +175,7 @@ import {
   intelligenceChannelMappings,
   responsibilityRuns,
   routineRuns,
+  users,
 } from "./db/schema";
 import { createDeliveryRouter, DELIVERY_WORK_KINDS } from "./delivery/router";
 import {
@@ -206,6 +213,15 @@ import { createReviewAccess, reviewSpacePageTool } from "./pages/review-routes";
 import { spaceTools } from "./pages/space-tools";
 import { createPageStore } from "./pages/store";
 import { createAutomationHealthStore } from "./parity/automation";
+import {
+  enterPlanModeFromChat,
+  parseGoalCommand,
+  parsePlanCommand,
+  planModeInstruction,
+  runGoalFromChat,
+} from "./parity/chat-turn";
+import { createModelRouteStore } from "./parity/models";
+import { createPlanStore } from "./parity/plan";
 import {
   createSlackScheduleStore,
   sweepDueSlackSchedules,
@@ -480,18 +496,26 @@ const identityProviderStore = createIdentityProviderStore(database);
  * store that receives those rows has to exist before anything can sign in.
  */
 const signInAuditStore = createAuditStore(database);
+const betterAuthInstance = config.auth
+  ? createAuth(
+      config,
+      database,
+      (email) => peopleStore.isRevoked(email),
+      signInAuditStore,
+    )
+  : undefined;
 const auth: AuthService | undefined = config.organizationAuthUrl
   ? createOrganizationAuth({
       authorityUrl: config.organizationAuthUrl,
       materializeUser: organizationUserStore(database),
     })
-  : config.auth
-    ? createAuth(
-        config,
-        database,
-        (email) => peopleStore.isRevoked(email),
-        signInAuditStore,
-      )
+  : betterAuthInstance;
+// G39: a verified passkey assertion issues a real Better Auth session through this issuer. Only a
+// deployment that runs Better Auth itself can mint one; an external organization authority has no
+// local session to create.
+const passkeyCompleteSignIn: PasskeySessionIssuer | undefined =
+  betterAuthInstance
+    ? createPasskeySessionIssuer(betterAuthInstance)
     : undefined;
 // Each computer is pushed its network policy on the way to the action that woke it, because a
 // computer refuses every connection until one arrives (see `withPolicyPushOnWake`).
@@ -1084,6 +1108,38 @@ const stallGuard = createStallGuard({
 
 normalizeModelBaseUrls();
 const runtimeModel = runtimeModelForEnvironment(tenantPackage.model);
+/*
+ * G5: per-owner model routes. Built here rather than beside `buildParity` because the agent
+ * resolver, built earlier, needs the same store: every built-in run resolves its model through
+ * the owner's route and records `model_route_usage` when it finishes.
+ */
+const modelRouteStore = createModelRouteStore(database);
+/** G1: the plan_runs store, shared by the plan routes and the chat plan-mode lookup. */
+const planStore = createPlanStore(database);
+/**
+ * G5: whether a routed model candidate is usable: its provider must have a key in the
+ * environment or the vault. A candidate whose provider has no key is skipped and the next in the
+ * chain is tried. Unknown providers are accepted here and fail at model resolution with a named
+ * error rather than being silently skipped.
+ */
+const modelCandidateAvailable = (candidate: string): boolean => {
+  const separator = candidate.indexOf("/");
+  const provider = (separator > 0 ? candidate.slice(0, separator) : candidate)
+    .trim()
+    .toLowerCase();
+  if (provider === "openai") return Boolean(process.env.OPENAI_API_KEY?.trim());
+  if (provider === "anthropic")
+    return Boolean(process.env.ANTHROPIC_API_KEY?.trim());
+  if (
+    provider === "google" ||
+    provider === "gemini" ||
+    provider === "google-gemini"
+  )
+    return Boolean(process.env.GOOGLE_API_KEY?.trim());
+  if (provider === "minimax")
+    return Boolean(process.env.MINIMAX_API_KEY?.trim());
+  return true;
+};
 
 const intentRouter = createIntentRouter({
   complete: createModelCompleter({
@@ -2027,6 +2083,19 @@ const actorAgentResolver = createActorAgentResolver({
   loadPersonalContextForActor,
   loadWorkspaceContextForActor,
   loadServerInstructions,
+  /*
+   * G1: plan mode for a chat conversation — a `plan_runs` row with source `chat` and the run's
+   * thread id. The next run's prompt carries the plan-mode instruction while that row is open.
+   */
+  planModeForActor: async (actorId, threadId) => {
+    const plan = await planStore
+      .planModeForThread(actorId, threadId)
+      .catch(() => null);
+    return plan ? planModeInstruction(plan.condition) : null;
+  },
+  // G5: every built-in run resolves its model through the owner's route and cost ceiling.
+  modelRoutes: modelRouteStore,
+  modelAvailable: (candidate) => modelCandidateAvailable(candidate),
 });
 
 const copilotRuntime = mountCopilotRuntime(
@@ -2504,6 +2573,54 @@ const deliveryScopeFor: DeliveryScopeResolver = async (
 const authoriseDeliveryScope = async (scope: DeliveryScope) =>
   (await deliveryScopeFor(scope.ownerUserId, scope.channelId, scope.agentId))
     ?.threadId === scope.threadId;
+/**
+ * A native message's AG-UI content. Text-only messages stay a plain string (unchanged); a message
+ * that carried attachments becomes the same `text` + `AttachmentPart` array the web composer
+ * writes, so `inlineAttachments` resolves and stamps the files for the Bot exactly as it does in
+ * the browser. The text part comes first, as the web's composer writes it.
+ */
+function nativeMessageContent(
+  text: string,
+  parts?: AttachmentPart[],
+): string | Array<{ type: "text"; text: string } | AttachmentPart> {
+  if (!parts?.length) return text;
+  const content: Array<{ type: "text"; text: string } | AttachmentPart> = [];
+  if (text.trim()) content.push({ type: "text", text });
+  content.push(...parts);
+  return content;
+}
+/**
+ * Resolve the staged attachment ids on a native message to the `AttachmentPart`s the turn path
+ * expects. The lookup is `loadAttachmentForTurn`: scoped to the actor's membership in the
+ * conversation's channel and to files they uploaded or that were already sent there.
+ */
+const resolveDeliveryAttachments = async (
+  actorId: string,
+  threadId: string,
+  ids: string[],
+): Promise<AttachmentPart[] | null> => {
+  const parts: AttachmentPart[] = [];
+  for (const id of ids) {
+    const stored = await loadAttachmentForTurn(
+      database,
+      { actorId, threadId },
+      id,
+    );
+    if (!stored) return null;
+    const kind = classifyAttachment(stored.mimeType);
+    parts.push({
+      type:
+        kind === "image" ? "image" : kind === "video" ? "video" : "document",
+      source: {
+        type: "url",
+        value: attachmentUrl(id),
+        mimeType: stored.mimeType,
+      },
+      metadata: { attachmentId: id, filename: stored.name },
+    });
+  }
+  return parts;
+};
 const deliveryRouter = createDeliveryRouter({
   store: deliveryStore,
   queue: createWorkQueue(database),
@@ -2526,6 +2643,64 @@ const deliveryRouter = createDeliveryRouter({
     await channelStore.signalBusy(input.threadId, true);
     try {
       /*
+       * G1/G30: `/goal <condition>` in a chat message starts a goal-condition loop instead of an
+       * ordinary turn; a bare `/plan` switches plan mode on for this conversation (a `plan_runs`
+       * row with source `chat`, which the next run's prompt reads). Both are checked before the
+       * skill invocation, because `parseSkillInvocation` would claim `/goal` as a skill name.
+       */
+      if (parseGoalCommand(input.text) !== null) {
+        const outcome = await runGoalFromChat({
+          text: input.text,
+          ownerUserId: input.ownerUserId,
+          runId: input.runId,
+          agentId: input.agentId,
+          agent: async (instruction) => {
+            const turn = await approvalContinuationRunner({
+              ownerUserId: input.ownerUserId,
+              routineId: `goal:${input.runId}`,
+              runId: `${input.runId}:${crypto.randomUUID().slice(0, 8)}`,
+              agentId: input.agentId,
+              threadId: input.threadId,
+              instruction,
+              initiator: PERSON_INITIATOR,
+              signal: input.signal,
+            });
+            return turn.replyText ?? "";
+          },
+          judge: (prompt, signal) => chooseSkills(prompt, signal),
+          plan: { store: planStore, ledger: createTaskLedger(database) },
+          ...(input.signal ? { signal: input.signal } : {}),
+        });
+        const replyText =
+          outcome.kind === "ran"
+            ? `Goal loop ${outcome.result.satisfied ? "satisfied" : "not satisfied yet"} after ${outcome.result.iterations} iteration${outcome.result.iterations === 1 ? "" : "s"}${outcome.result.verdict ? `: ${outcome.result.verdict.reason}` : "."}`
+            : "A goal loop needs a condition: /goal <condition>.";
+        if (replyText)
+          await channelStore.recordActivity(
+            actor,
+            input.channelId,
+            { text: replyText, agentId: input.agentId, at: new Date() },
+            { id: `delivery-reply:${input.runId}` },
+          );
+        return { replyText };
+      }
+      if (parsePlanCommand(input.text)) {
+        await enterPlanModeFromChat({
+          store: planStore,
+          ownerUserId: input.ownerUserId,
+          threadId: input.threadId,
+        });
+        const replyText =
+          "Plan mode is on for this conversation. The next reply will be a plan; I will not change anything until you say to go ahead.";
+        await channelStore.recordActivity(
+          actor,
+          input.channelId,
+          { text: replyText, agentId: input.agentId, at: new Date() },
+          { id: `delivery-reply:${input.runId}` },
+        );
+        return { replyText };
+      }
+      /*
        * A message that names a skill (`/slug …`) is an invocation, not a topic (TD-02): it goes
        * through the store's governed path — visibility, the Bot's grant, one audit row either way —
        * with this very turn runner as the execution seam. Text that is not an invocation takes the
@@ -2547,7 +2722,7 @@ const deliveryRouter = createDeliveryRouter({
             userMessage: {
               id: `delivery:${input.runId}`,
               role: "user",
-              content: input.text,
+              content: nativeMessageContent(input.text, input.parts),
             },
             initiator: PERSON_INITIATOR,
             signal: input.signal,
@@ -3299,6 +3474,9 @@ await installEnterpriseControls({
   builtInModel: `${runtimeModel.provider}/${runtimeModel.defaultModel}`,
   people: peopleStore,
   initialAdminEmails: config.auth?.initialAdminEmails ?? [],
+  // G37: the gate and headless runner enforce per-user/org spend caps against metered usage.
+  settings: createEnterpriseSettingsStore(database),
+  usage: (options) => createGovernanceStore(database).usageSummary(options),
 });
 guardDeliveryStore(
   deliveryStore,
@@ -3316,14 +3494,137 @@ auditRoutineStore(routineStore, bootAuditStore);
  * routing, workflows/hooks, the side-question agent and run traces. Built here so the routes share
  * the deployment's database, audit trail, task ledger and model completer; mounted by createApp
  * through the appended `parity` argument.
+ *
+ * The runners below are the real execution seams: a subagent, a worktree coding run and a workflow
+ * step each run one headless turn through the same turn runner every routine and delivery uses
+ * (same Bot build, lock, approval context and metering), as the owner the row belongs to.
  */
+const parityTurnRunner = createTurnRunner({
+  intelligence: routineIntelligence,
+  runner: routineAgentRunner,
+  components: {
+    store: componentStore,
+    auditStore: bootAuditStore,
+    evidenceBundles: evidenceBundleStore,
+  },
+  buildAgentFor,
+  toolsForTurn: async ({ ownerUserId, agentId, initiator }) => {
+    if (!computerGateway) return [];
+    const actor = await actorFor(ownerUserId);
+    const profile = await agentProfileStore
+      .get(actor, agentId)
+      .catch(() => null);
+    if (!profile) return [];
+    // A Team Bot's teammate uses the Bot, not its owner's signed-in computer.
+    if (!canUseComputer(profile, actor)) return [];
+    return createHeadlessComputerTools({
+      gateway: computerGateway,
+      botId: agentId,
+      actor: { id: actor.id, userId: actor.id, initiator },
+      auditStore: bootAuditStore,
+      ...(signInService ? { signIn: signInService } : {}),
+    });
+  },
+  learningContainerForThread: (input) =>
+    copilotRuntime.learning?.containerForThread(input) ??
+    Promise.resolve(undefined),
+});
+
+/** The Bot a parity turn runs as when the row names none: the owner's first visible Bot. */
+const parityDefaultBotFor = async (
+  ownerUserId: string,
+): Promise<string | null> => {
+  const actor = await actorFor(ownerUserId);
+  const bots = await loadAgentsForActor(actor);
+  return bots[0]?.id ?? null;
+};
+
 const parity = buildParity({
   database,
   auditStore: bootAuditStore,
   auditReader: createAuditReader(database),
   ledger: createTaskLedger(database),
   complete: chooseSkills,
-  modelAvailable: async () => true,
+  modelAvailable: modelCandidateAvailable,
+  // G6: a workflow step or hook action is one headless turn as the workflow's owner.
+  workflowRunner: async ({
+    ownerUserId,
+    agentId,
+    instruction,
+    workflowSlug,
+    step,
+    signal,
+  }) => {
+    const botId = agentId ?? (await parityDefaultBotFor(ownerUserId));
+    if (!botId)
+      throw new Error(
+        "No Bot is available to run this workflow step for its owner.",
+      );
+    const threadId = `workflow-${workflowSlug}-${crypto.randomUUID().slice(0, 8)}`;
+    const result = await parityTurnRunner({
+      ownerUserId,
+      routineId: `workflow:${workflowSlug}:${step}`,
+      agentId: botId,
+      threadId,
+      instruction,
+      initiator: PERSON_INITIATOR,
+      ...(signal ? { signal } : {}),
+    });
+    return result.replyText ?? "";
+  },
+  // G2: a subagent run is one headless turn in its own child thread, as the owner.
+  subagentRunner: async ({
+    ownerUserId,
+    agentId,
+    threadId,
+    title,
+    instruction,
+    signal,
+  }) => {
+    const result = await parityTurnRunner({
+      ownerUserId,
+      routineId: `subagent:${title}`,
+      agentId,
+      threadId,
+      instruction,
+      initiator: PERSON_INITIATOR,
+      ...(signal ? { signal } : {}),
+    });
+    return { text: result.replyText ?? "" };
+  },
+  // G3: a worktree coding run is one headless turn that names the worktree path and branch.
+  worktreeRunner: async ({
+    ownerUserId,
+    sessionId,
+    worktreePath,
+    branch,
+    repository,
+    instruction,
+  }) => {
+    const botId = await parityDefaultBotFor(ownerUserId);
+    if (!botId)
+      throw new Error(
+        "No Bot is available to run this coding run for its owner.",
+      );
+    const threadId = `worktree-${sessionId}`;
+    const result = await parityTurnRunner({
+      ownerUserId,
+      routineId: `worktree:${sessionId}`,
+      agentId: botId,
+      threadId,
+      instruction: [
+        `You are working in a git worktree at ${worktreePath} (branch ${branch}, repository ${repository}).`,
+        "Make the changes in that worktree and report what you changed.",
+        "",
+        instruction,
+      ].join("\n"),
+      initiator: PERSON_INITIATOR,
+    });
+    return {
+      text: result.replyText ?? "",
+      details: { worktreePath, branch, repository, sessionId },
+    };
+  },
   readThread: async (ownerUserId, threadId) => {
     const history = await routineIntelligence
       .getThreadMessages({ threadId, userId: ownerUserId })
@@ -3550,6 +3851,8 @@ const app = createApp(
         pushProjectId: deliveryProviders.pushProjectId,
         // G30: the sender the scheduled-Slack route asks for `chat.scheduleMessage`.
         ...(slackSender ? { slackSender } : {}),
+        // Native mobile messages carrying staged attachment ids resolve to AttachmentParts here.
+        resolveAttachments: resolveDeliveryAttachments,
       },
       webhooks: {
         store: deliveryStore,
@@ -3677,9 +3980,21 @@ const app = createApp(
   createAnnouncementStore(database),
   // G37/G38 seats, spend caps, trials, org policy and service accounts, appended last.
   createEnterpriseSettingsStore(database),
-  // G39 passkeys, appended last. The default verifier refuses everything until a WebAuthn
-  // verifier is injected; registration never stores an unverified credential.
+  // G39 passkeys, appended last. The real node:crypto WebAuthn verifier checks registration
+  // attestations and assertion signatures; a verified assertion becomes a Better Auth session
+  // through the issuer built beside `auth`.
   createPasskeyStore(database),
+  createWebAuthnVerifier(),
+  passkeyCompleteSignIn,
+  // G39: a named passkey sign-in resolves the account so the options list its credentials.
+  async (email: string) => {
+    const [row] = await database
+      .select({ id: users.id })
+      .from(users)
+      .where(eq(users.email, email.trim().toLowerCase()))
+      .limit(1);
+    return row?.id ?? null;
+  },
 );
 
 /**

@@ -10,7 +10,7 @@
  * The judge is injected (`complete`) so tests drive the loop without a model. It is told the
  * condition and the transcript and must answer `{satisfied: boolean, reason: string}`.
  */
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, inArray } from "drizzle-orm";
 import { Hono } from "hono";
 import { z } from "zod";
 import type { AuditStore } from "../audit";
@@ -27,6 +27,7 @@ export const MAX_TRANSCRIPT_MESSAGES = 40;
 export const MAX_TRANSCRIPT_MESSAGE_CHARS = 6000;
 
 export type PlanMode = "plan" | "goal";
+export type PlanRunSource = "chat" | "routine" | "api";
 export type PlanStatus =
   | "open"
   | "running"
@@ -105,6 +106,10 @@ export type PlanRunRecord = {
   id: string;
   taskId: string | null;
   mode: PlanMode;
+  /** G30: how the run was started — typed as `/goal` or `/plan` in chat, the routines page, or the API. */
+  source: PlanRunSource;
+  /** G1: the chat thread plan mode applies to, for a chat-started `/plan`. */
+  threadId: string | null;
   condition: string | null;
   status: PlanStatus;
   iterations: number;
@@ -120,6 +125,8 @@ function toRecord(row: PlanRunRow): PlanRunRecord {
     id: row.id,
     taskId: row.taskId,
     mode: row.mode,
+    source: row.source,
+    threadId: row.threadId,
     condition: row.condition,
     status: row.status,
     iterations: row.iterations,
@@ -140,7 +147,16 @@ export type PlanStore = {
     taskId?: string | null;
     status?: PlanStatus;
     transcript?: GoalTranscriptMessage[];
+    /** Where the run was started from; defaults to `api`. */
+    source?: PlanRunSource;
+    /** G1: the chat thread plan mode applies to, for a `/plan` started in chat. */
+    threadId?: string | null;
   }): Promise<PlanRunRecord>;
+  /** The open plan-mode row for one conversation, if plan mode is on for it. */
+  planModeForThread(
+    ownerUserId: string,
+    threadId: string,
+  ): Promise<PlanRunRecord | null>;
   get(ownerUserId: string, id: string): Promise<PlanRunRecord | null>;
   list(ownerUserId: string, limit?: number): Promise<PlanRunRecord[]>;
   update(
@@ -152,6 +168,8 @@ export type PlanStore = {
       transcript?: GoalTranscriptMessage[];
       verdict?: GoalVerdict | null;
       taskId?: string | null;
+      source?: PlanRunSource;
+      threadId?: string | null;
     },
   ): Promise<PlanRunRecord | null>;
   remove(ownerUserId: string, id: string): Promise<boolean>;
@@ -173,12 +191,31 @@ export function createPlanStore(database: Database): PlanStore {
           iterations: 0,
           transcript: input.transcript ?? [],
           verdict: null,
+          source: input.source ?? "api",
+          ...(input.threadId ? { threadId: input.threadId } : {}),
           createdAt: now,
           updatedAt: now,
         })
         .returning();
       if (!row) throw new Error("The plan run could not be created.");
       return toRecord(row);
+    },
+    async planModeForThread(ownerUserId, threadId) {
+      const [row] = await database
+        .select()
+        .from(planRuns)
+        .where(
+          and(
+            eq(planRuns.ownerUserId, ownerUserId),
+            eq(planRuns.mode, "plan"),
+            eq(planRuns.source, "chat"),
+            eq(planRuns.threadId, threadId),
+            inArray(planRuns.status, ["open", "running"]),
+          ),
+        )
+        .orderBy(desc(planRuns.createdAt))
+        .limit(1);
+      return row ? toRecord(row) : null;
     },
     async get(ownerUserId, id) {
       const [row] = await database
@@ -210,6 +247,8 @@ export function createPlanStore(database: Database): PlanStore {
             : {}),
           ...(patch.verdict !== undefined ? { verdict: patch.verdict } : {}),
           ...(patch.taskId !== undefined ? { taskId: patch.taskId } : {}),
+          ...(patch.source !== undefined ? { source: patch.source } : {}),
+          ...(patch.threadId !== undefined ? { threadId: patch.threadId } : {}),
           updatedAt: new Date(),
         })
         .where(and(eq(planRuns.id, id), eq(planRuns.ownerUserId, ownerUserId)))

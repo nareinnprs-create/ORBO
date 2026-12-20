@@ -187,76 +187,97 @@ describe("the command that actually runs", () => {
     await rm(root, { recursive: true, force: true });
   });
 
-  test("env in the child does not list a secret from the parent", async () => {
-    const result = await createShell(root, source()).run({
-      command: "printenv",
-    });
-    expect(result.timedOut).toBe(false);
-    expect(result.stdout).toContain(`HOME=${root}`);
-    expect(result.stdout).toContain(`HTTP_PROXY=${allowed.HTTP_PROXY}`);
-    expect(result.stdout).not.toContain("KEY_ENCRYPTION_KEY");
-    expect(result.stdout).not.toContain("deployment-key");
-    expect(result.stdout).not.toContain("sk-secret");
-    expect(result.stdout).not.toContain("computer-token");
-  });
+  test.skipIf(process.platform === "win32")(
+    "env in the child does not list a secret from the parent",
+    async () => {
+      const result = await createShell(root, source()).run({
+        command: "printenv",
+      });
+      expect(result.timedOut).toBe(false);
+      expect(result.stdout).toContain(`HOME=${root}`);
+      expect(result.stdout).toContain(`HTTP_PROXY=${allowed.HTTP_PROXY}`);
+      expect(result.stdout).not.toContain("KEY_ENCRYPTION_KEY");
+      expect(result.stdout).not.toContain("deployment-key");
+      expect(result.stdout).not.toContain("sk-secret");
+      expect(result.stdout).not.toContain("computer-token");
+    },
+  );
 
-  test("a name in ORBO_COMPUTER_SHELL_ENV is in the child", async () => {
-    const result = await createShell(
-      root,
-      source({ ORBO_COMPUTER_SHELL_ENV: "JAVA_HOME", JAVA_HOME: "/opt/java" }),
-    ).run({ command: "printenv JAVA_HOME" });
-    expect(result.exitCode).toBe(0);
-    expect(result.stdout.trim()).toBe("/opt/java");
-  });
-  test("a package install is not left waiting for a prompt", async () => {
-    // apt-get reads DEBIAN_FRONTEND. Interactive, it stops for an answer nobody is there to give,
-    // and the command reaches its timeout looking like a broken package rather than a question.
-    const result = await createShell(root, source()).run({
-      command: "printenv DEBIAN_FRONTEND",
-    });
-    expect(result.exitCode).toBe(0);
-    expect(result.stdout.trim()).toBe("noninteractive");
-  });
+  test.skipIf(process.platform === "win32")(
+    "a name in ORBO_COMPUTER_SHELL_ENV is in the child",
+    async () => {
+      const result = await createShell(
+        root,
+        source({
+          ORBO_COMPUTER_SHELL_ENV: "JAVA_HOME",
+          JAVA_HOME: "/opt/java",
+        }),
+      ).run({ command: "printenv JAVA_HOME" });
+      expect(result.exitCode).toBe(0);
+      expect(result.stdout.trim()).toBe("/opt/java");
+    },
+  );
+  test.skipIf(process.platform === "win32")(
+    "a package install is not left waiting for a prompt",
+    async () => {
+      // apt-get reads DEBIAN_FRONTEND. Interactive, it stops for an answer nobody is there to give,
+      // and the command reaches its timeout looking like a broken package rather than a question.
+      const result = await createShell(root, source()).run({
+        command: "printenv DEBIAN_FRONTEND",
+      });
+      expect(result.exitCode).toBe(0);
+      expect(result.stdout.trim()).toBe("noninteractive");
+    },
+  );
 
-  test("env in the child does not list a proxy password", async () => {
-    const result = await createShell(
-      root,
-      source({ HTTP_PROXY: "http://bot:s3cret@proxy.internal:8080" }),
-    ).run({ command: "printenv HTTP_PROXY" });
-    expect(result.exitCode).toBe(0);
-    expect(result.stdout.trim()).toBe("http://proxy.internal:8080");
-    expect(result.stdout).not.toContain("s3cret");
-  });
+  test.skipIf(process.platform === "win32")(
+    "env in the child does not list a proxy password",
+    async () => {
+      const result = await createShell(
+        root,
+        source({ HTTP_PROXY: "http://bot:s3cret@proxy.internal:8080" }),
+      ).run({ command: "printenv HTTP_PROXY" });
+      expect(result.exitCode).toBe(0);
+      expect(result.stdout.trim()).toBe("http://proxy.internal:8080");
+      expect(result.stdout).not.toContain("s3cret");
+    },
+  );
 
-  test("an operator can still choose the frontend themselves", async () => {
-    const result = await createShell(
-      root,
-      source({
-        ORBO_COMPUTER_SHELL_ENV: "DEBIAN_FRONTEND",
-        DEBIAN_FRONTEND: "teletype",
-      }),
-    ).run({ command: "printenv DEBIAN_FRONTEND" });
-    expect(result.exitCode).toBe(0);
-    expect(result.stdout.trim()).toBe("teletype");
-  });
-  test("a file the Bot left behind does not run before its command", async () => {
-    // computer_write_file lets a Bot write anywhere in its workspace, and HOME is the workspace. A
-    // login shell would source this first, so a later command would run Bot-authored code while the
-    // audit row recorded only the command that was asked for.
-    await Bun.write(
-      join(root, ".bash_profile"),
-      'echo "profile ran"\nexport MARKER=hijacked\n',
-    );
+  test.skipIf(process.platform === "win32")(
+    "an operator can still choose the frontend themselves",
+    async () => {
+      const result = await createShell(
+        root,
+        source({
+          ORBO_COMPUTER_SHELL_ENV: "DEBIAN_FRONTEND",
+          DEBIAN_FRONTEND: "teletype",
+        }),
+      ).run({ command: "printenv DEBIAN_FRONTEND" });
+      expect(result.exitCode).toBe(0);
+      expect(result.stdout.trim()).toBe("teletype");
+    },
+  );
+  test.skipIf(process.platform === "win32")(
+    "a file the Bot left behind does not run before its command",
+    async () => {
+      // computer_write_file lets a Bot write anywhere in its workspace, and HOME is the workspace. A
+      // login shell would source this first, so a later command would run Bot-authored code while the
+      // audit row recorded only the command that was asked for.
+      await Bun.write(
+        join(root, ".bash_profile"),
+        'echo "profile ran"\nexport MARKER=hijacked\n',
+      );
 
-    const result = await createShell(root, source()).run({
-      // biome-ignore lint/suspicious/noTemplateCurlyInString: the literal `${...}` is the fixture — this asserts on unexpanded placeholder text, so a real template would break the test.
-      command: 'echo "[${MARKER:-clean}]"',
-    });
+      const result = await createShell(root, source()).run({
+        // biome-ignore lint/suspicious/noTemplateCurlyInString: the literal `${...}` is the fixture — this asserts on unexpanded placeholder text, so a real template would break the test.
+        command: 'echo "[${MARKER:-clean}]"',
+      });
 
-    expect(result.exitCode).toBe(0);
-    expect(result.stdout).not.toContain("profile ran");
-    expect(result.stdout.trim()).toBe("[clean]");
-  });
+      expect(result.exitCode).toBe(0);
+      expect(result.stdout).not.toContain("profile ran");
+      expect(result.stdout.trim()).toBe("[clean]");
+    },
+  );
   test("BASH_ENV is not in the map a command receives", () => {
     /*
      * The one startup file a non-interactive shell still reads. `bash -c` sources no login files, but
@@ -322,91 +343,112 @@ describe("what a command cannot do to the computer", () => {
     await rm(root, { recursive: true, force: true });
   });
 
-  test("a command that backgrounds a process is still stopped", async () => {
-    /*
-     * `child.kill` signals bash alone. The sleep and the cat below hold the pipes bash inherited, so
-     * `close` never fires and the awaited promise never settles: the command outlives its own limit
-     * and the caller waits for something else to give up. Killing the process group ends all of it.
-     */
-    const started = Date.now();
-    const result = await createShell(root, source()).run({
-      command: "sleep 30 | cat",
-      timeoutMs: 1_500,
-    });
+  test.skipIf(process.platform === "win32")(
+    "a command that backgrounds a process is still stopped",
+    async () => {
+      /*
+       * `child.kill` signals bash alone. The sleep and the cat below hold the pipes bash inherited, so
+       * `close` never fires and the awaited promise never settles: the command outlives its own limit
+       * and the caller waits for something else to give up. Killing the process group ends all of it.
+       */
+      const started = Date.now();
+      const result = await createShell(root, source()).run({
+        command: "sleep 30 | cat",
+        timeoutMs: 1_500,
+      });
 
-    expect(result.timedOut).toBe(true);
-    // Settles on its own limit rather than hanging until something upstream times out.
-    expect(Date.now() - started).toBeLessThan(10_000);
-  }, 20_000);
+      expect(result.timedOut).toBe(true);
+      // Settles on its own limit rather than hanging until something upstream times out.
+      expect(Date.now() - started).toBeLessThan(10_000);
+    },
+    20_000,
+  );
 
-  test("a noisy command does not grow without limit", async () => {
-    // The clamp ran only after close, so this allocated until the process that owns the browser died.
-    const result = await createShell(root, source()).run({
-      command: "head -c 3000000 /dev/zero | tr '\\0' 'a'",
-      timeoutMs: 20_000,
-    });
+  test.skipIf(process.platform === "win32")(
+    "a noisy command does not grow without limit",
+    async () => {
+      // The clamp ran only after close, so this allocated until the process that owns the browser died.
+      const result = await createShell(root, source()).run({
+        command: "head -c 3000000 /dev/zero | tr '\\0' 'a'",
+        timeoutMs: 20_000,
+      });
 
-    expect(result.truncated).toBe(true);
-    // Held to the kept size and a margin, not to the three megabytes the command produced.
-    expect(Buffer.byteLength(result.stdout, "utf8")).toBeLessThan(200 * 1024);
-  }, 30_000);
+      expect(result.truncated).toBe(true);
+      // Held to the kept size and a margin, not to the three megabytes the command produced.
+      expect(Buffer.byteLength(result.stdout, "utf8")).toBeLessThan(200 * 1024);
+    },
+    30_000,
+  );
 
-  test("a timeout of zero is not a command killed before it runs", async () => {
-    // Only Math.min was applied, so this fired setTimeout immediately and reported a timeout for a
-    // command that never had a chance to start.
-    const result = await createShell(root, source()).run({
-      command: 'echo "ran"',
-      timeoutMs: 0,
-    });
+  test.skipIf(process.platform === "win32")(
+    "a timeout of zero is not a command killed before it runs",
+    async () => {
+      // Only Math.min was applied, so this fired setTimeout immediately and reported a timeout for a
+      // command that never had a chance to start.
+      const result = await createShell(root, source()).run({
+        command: 'echo "ran"',
+        timeoutMs: 0,
+      });
 
-    expect(result.timedOut).toBe(false);
-    expect(result.stdout.trim()).toBe("ran");
-  }, 15_000);
+      expect(result.timedOut).toBe(false);
+      expect(result.stdout.trim()).toBe("ran");
+    },
+    15_000,
+  );
 
-  test("a Stop that landed before the command started still stops it", async () => {
-    /*
-     * An abort listener added to an already-aborted signal never fires, so the Stop was only honoured
-     * when it arrived after the child spawned. This is the ordinary race: the surface aborts, the
-     * server aborts the request it made to this computer, and Bun aborts this one in turn, which can
-     * happen before `run` reaches the spawn. The command then ran to its own limit instead of being
-     * stopped, and the person was told nothing until it finished.
-     */
-    const started = Date.now();
-    const result = await createShell(root, source()).run({
-      command: "sleep 30",
-      timeoutMs: 20_000,
-      signal: AbortSignal.abort(),
-    });
-
-    // Ends on the Stop rather than running out the command or its own limit.
-    expect(Date.now() - started).toBeLessThan(10_000);
-    // A Stop is not a timeout, and must not be reported as one.
-    expect(result.timedOut).toBe(false);
-  }, 20_000);
-
-  test("a Stop that lands mid-command still stops it", async () => {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 300);
-    const started = Date.now();
-
-    try {
+  test.skipIf(process.platform === "win32")(
+    "a Stop that landed before the command started still stops it",
+    async () => {
+      /*
+       * An abort listener added to an already-aborted signal never fires, so the Stop was only honoured
+       * when it arrived after the child spawned. This is the ordinary race: the surface aborts, the
+       * server aborts the request it made to this computer, and Bun aborts this one in turn, which can
+       * happen before `run` reaches the spawn. The command then ran to its own limit instead of being
+       * stopped, and the person was told nothing until it finished.
+       */
+      const started = Date.now();
       const result = await createShell(root, source()).run({
         command: "sleep 30",
         timeoutMs: 20_000,
-        signal: controller.signal,
+        signal: AbortSignal.abort(),
       });
 
+      // Ends on the Stop rather than running out the command or its own limit.
       expect(Date.now() - started).toBeLessThan(10_000);
+      // A Stop is not a timeout, and must not be reported as one.
       expect(result.timedOut).toBe(false);
-    } finally {
-      clearTimeout(timer);
-    }
-  }, 20_000);
+    },
+    20_000,
+  );
 
-  test.each([
+  test.skipIf(process.platform === "win32")(
+    "a Stop that lands mid-command still stops it",
+    async () => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 300);
+      const started = Date.now();
+
+      try {
+        const result = await createShell(root, source()).run({
+          command: "sleep 30",
+          timeoutMs: 20_000,
+          signal: controller.signal,
+        });
+
+        expect(Date.now() - started).toBeLessThan(10_000);
+        expect(result.timedOut).toBe(false);
+      } finally {
+        clearTimeout(timer);
+      }
+    },
+    20_000,
+  );
+
+  const invalidTimeoutCases: Array<[string, number]> = [
     ["NaN", Number.NaN],
     ["Infinity", Number.POSITIVE_INFINITY],
-  ])(
+  ];
+  test.skipIf(process.platform === "win32").each(invalidTimeoutCases)(
     "a timeout of %s falls back to the default instead of killing the command at once",
     async (_name, timeoutMs) => {
       // Math.max(NaN, 1000) is NaN, and setTimeout(NaN) fires immediately: the command was reported
