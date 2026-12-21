@@ -84,6 +84,10 @@ const serving = {
   host: "::",
   port: appPort.port,
   strictPort: true,
+  // A quick Cloudflare tunnel (`cloudflared tunnel --url http://localhost:3010`) forwards a random
+  // `*.trycloudflare.com` Host header; Vite blocks unknown hosts by default. Leading dot = any
+  // subdomain. Add other tunnel hosts here if a named tunnel fronts the dev server directly.
+  allowedHosts: [".trycloudflare.com"],
   proxy: {
     "/api": {
       target: `http://localhost:${apiPort.port}`,
