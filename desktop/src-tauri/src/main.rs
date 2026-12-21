@@ -13,8 +13,8 @@ mod test_support;
 
 use orbo_desktop_lib::{
     acquire, always_on, deployment, deployment_release, engine, env as orbo_env, guard, harness,
-    host_access, imessage, install, presence, preparation, problem::Problem, provider, pull_metrics,
-    quiet, stack, supervise, telemetry, tray, windows as win,
+    host_access, imessage, install, preparation, presence, problem::Problem, provider,
+    pull_metrics, quiet, stack, supervise, telemetry, tray, windows as win,
 };
 
 const QUIT_CLEANUP_NOTICE_FILE: &str = ".orbo-quit-cleanup-notice";
@@ -246,7 +246,8 @@ struct SavedModelSessions {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SavedConfiguration {
-    ORBO_INTELLIGENCE_API_KEY: Option<bool>,
+    #[serde(rename = "orboIntelligenceApiKey")]
+    orbo_intelligence_api_key: Option<bool>,
     model_api_keys: SavedModelApiKeys,
     model_sessions: SavedModelSessions,
     model: Option<orbo_desktop_lib::saved_intent::ModelIntent>,
@@ -2786,9 +2787,7 @@ fn update_state(app: tauri::AppHandle) -> orbo_desktop_lib::update::UpdateState 
 /// Answers the state after the check; when `ORBO_UPDATE_URL` is unset this is `Disabled` and
 /// makes no request. The HTTP call runs on the blocking pool so the window never stalls.
 #[tauri::command]
-async fn check_for_update(
-    app: tauri::AppHandle,
-) -> orbo_desktop_lib::update::UpdateState {
+async fn check_for_update(app: tauri::AppHandle) -> orbo_desktop_lib::update::UpdateState {
     let state = app.state::<UpdateControl>();
     let env: std::collections::BTreeMap<String, String> = std::env::vars().collect();
     let Some(url) = orbo_desktop_lib::update::configured_url(&env) else {
@@ -2999,7 +2998,7 @@ fn already_configured_for_root(root: String) -> AlreadyConfigured {
         installation: preparation::installation(&root),
         auto_start: true,
         saved: SavedConfiguration {
-            ORBO_INTELLIGENCE_API_KEY: hint(
+            orbo_intelligence_api_key: hint(
                 Category::Intelligence,
                 values.contains_key("ORBO_INTELLIGENCE_API_KEY"),
             ),
@@ -4021,16 +4020,13 @@ fn main() {
                     |presence| {
                         if let Some(tray) = presence_app.tray_by_id("orbo") {
                             let line = match usage_for_loop.lock() {
-                                Ok(context) => {
-                                    always_on::usage_line(context.snapshot(std::time::Instant::now()))
-                                }
+                                Ok(context) => always_on::usage_line(
+                                    context.snapshot(std::time::Instant::now()),
+                                ),
                                 Err(_) => presence.label().to_string(),
                             };
-                            let _ = tray.set_tooltip(Some(&format!(
-                                "{} - {}",
-                                presence.label(),
-                                line
-                            )));
+                            let _ =
+                                tray.set_tooltip(Some(&format!("{} - {}", presence.label(), line)));
                         }
                     },
                     std::thread::sleep,
@@ -4082,7 +4078,9 @@ fn main() {
                             current,
                             &destination,
                             &|state| {
-                                if let Ok(mut held) = update_app.state::<UpdateControl>().state.lock() {
+                                if let Ok(mut held) =
+                                    update_app.state::<UpdateControl>().state.lock()
+                                {
                                     *held = state.clone();
                                 }
                                 let _ = update_app.emit("update:state", state);
@@ -4192,9 +4190,11 @@ fn main() {
                             desktop_telemetry::shutdown(&cleaning_app);
                             // G30: end the always-on presence loop with the app.
                             if let Some(presence) = cleaning_app.try_state::<PresenceStop>() {
-                                presence
-                                    .0
-                                    .store(true, std::sync::atomic::Ordering::SeqCst);
+                                presence.0.store(true, std::sync::atomic::Ordering::SeqCst);
+                            }
+                            // G41: end the idle update loop with the app.
+                            if let Some(update) = cleaning_app.try_state::<UpdateControl>() {
+                                update.stop.store(true, std::sync::atomic::Ordering::SeqCst);
                             }
                             let shell = cleaning_app.state::<Shell>();
                             exit_cleanup_with(
@@ -4257,14 +4257,56 @@ mod tests {
             learning_container_id: "orbo".into(),
         };
         for (api, key, existing, verified, expected) in [
-            ("https://api.intelligence.example", "runtime-key", None, true, Some("orbo")),
-            ("https://api.intelligence.example", "runtime-key", Some(""), true, Some("orbo")),
-            ("https://api.intelligence.example/", "runtime-key", Some(""), true, Some("orbo")),
+            (
+                "https://api.intelligence.example",
+                "runtime-key",
+                None,
+                true,
+                Some("orbo"),
+            ),
+            (
+                "https://api.intelligence.example",
+                "runtime-key",
+                Some(""),
+                true,
+                Some("orbo"),
+            ),
+            (
+                "https://api.intelligence.example/",
+                "runtime-key",
+                Some(""),
+                true,
+                Some("orbo"),
+            ),
             ("https://other.example", "runtime-key", Some(""), true, None),
-            ("https://api.intelligence.example", "other-key", Some(""), true, None),
-            ("https://api.intelligence.example", "runtime-key", Some(""), false, None),
-            ("https://api.intelligence.example", "runtime-key", Some("ORBO_LEARNING_CONTAINER_ID=custom\nORBO_LEARNING_SKILLS_REVISION=7\n"), true, Some("custom")),
-            ("https://api.intelligence.example", "runtime-key", Some("export \tORBO_LEARNING_CONTAINER_ID = custom\n"), true, Some("custom")),
+            (
+                "https://api.intelligence.example",
+                "other-key",
+                Some(""),
+                true,
+                None,
+            ),
+            (
+                "https://api.intelligence.example",
+                "runtime-key",
+                Some(""),
+                false,
+                None,
+            ),
+            (
+                "https://api.intelligence.example",
+                "runtime-key",
+                Some("ORBO_LEARNING_CONTAINER_ID=custom\nORBO_LEARNING_SKILLS_REVISION=7\n"),
+                true,
+                Some("custom"),
+            ),
+            (
+                "https://api.intelligence.example",
+                "runtime-key",
+                Some("export \tORBO_LEARNING_CONTAINER_ID = custom\n"),
+                true,
+                Some("custom"),
+            ),
         ] {
             if let Some(existing) = existing {
                 std::fs::write(root.join(".env"), existing).unwrap();
@@ -4275,17 +4317,33 @@ mod tests {
             ]);
             seed_learning_default(&root, &mut settings, verified.then_some(&proof)).unwrap();
             orbo_env::write(&root.join(".env"), &settings, &BTreeMap::new()).unwrap();
-            let read = orbo_env::read_already_set(&root.join(".env"), &["ORBO_LEARNING_CONTAINER_ID", "ORBO_LEARNING_SKILLS_REVISION"]).unwrap();
+            let read = orbo_env::read_already_set(
+                &root.join(".env"),
+                &[
+                    "ORBO_LEARNING_CONTAINER_ID",
+                    "ORBO_LEARNING_SKILLS_REVISION",
+                ],
+            )
+            .unwrap();
             if let Some(exported) = existing.filter(|text| text.starts_with("export")) {
                 // The shared setup reader does not parse export syntax; the file must keep the
                 // custom assignment with no bare assignment appended to override it.
                 assert!(!read.contains_key("ORBO_LEARNING_CONTAINER_ID"));
-                assert!(std::fs::read_to_string(root.join(".env")).unwrap().contains(exported));
+                assert!(std::fs::read_to_string(root.join(".env"))
+                    .unwrap()
+                    .contains(exported));
                 continue;
             }
-            assert_eq!(read.get("ORBO_LEARNING_CONTAINER_ID").map(String::as_str), expected);
+            assert_eq!(
+                read.get("ORBO_LEARNING_CONTAINER_ID").map(String::as_str),
+                expected
+            );
             if expected == Some("custom") {
-                assert_eq!(read.get("ORBO_LEARNING_SKILLS_REVISION").map(String::as_str), Some("7"));
+                assert_eq!(
+                    read.get("ORBO_LEARNING_SKILLS_REVISION")
+                        .map(String::as_str),
+                    Some("7")
+                );
             }
         }
         std::fs::remove_dir_all(root).unwrap();
@@ -4933,7 +4991,7 @@ mod tests {
             configured.values.get("OPENAI_API_KEY"),
             Some(&"file-openai".to_string())
         );
-        assert_eq!(configured.saved.ORBO_INTELLIGENCE_API_KEY, Some(true));
+        assert_eq!(configured.saved.orbo_intelligence_api_key, Some(true));
         assert_eq!(configured.saved.model_api_keys.openai, Some(true));
         assert_eq!(configured.saved.model_sessions.openai, Some(true));
         assert_eq!(configured.saved.model_sessions.anthropic, None);
@@ -5004,7 +5062,7 @@ mod tests {
                 std::fs::write(root.join(orbo_desktop_lib::saved_intent::FILE), input).unwrap();
             }
             let unknown = already_configured_for_root(root.to_string_lossy().into_owned());
-            assert_eq!(unknown.saved.ORBO_INTELLIGENCE_API_KEY, None);
+            assert_eq!(unknown.saved.orbo_intelligence_api_key, None);
             assert_eq!(unknown.saved.model_sessions.anthropic, None);
         }
         std::fs::write(
@@ -5013,7 +5071,7 @@ mod tests {
         )
         .unwrap();
         let recorded = already_configured_for_root(root.to_string_lossy().into_owned());
-        assert_eq!(recorded.saved.ORBO_INTELLIGENCE_API_KEY, Some(true));
+        assert_eq!(recorded.saved.orbo_intelligence_api_key, Some(true));
         assert_eq!(recorded.saved.model_sessions.anthropic, Some(true));
         assert_eq!(recorded.saved.model_api_keys.anthropic, None);
         assert_eq!(recorded.saved.model_sessions.openai, None);

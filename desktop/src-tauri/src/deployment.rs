@@ -374,7 +374,14 @@ pub fn needs_fetch(root: &Path, wanted: &str) -> bool {
 /// has a server that cannot boot. `apps/browser` rides along because the Compose file now carries
 /// an `orbo-browser` service built from `apps/browser/Dockerfile`, and `bun install` refuses a
 /// workspace listed in `package.json` whose directory is absent.
-pub const REQUIRED: [&str; 6] = ["deploy", "server", "app", "worker", "agent-orbo-computer", "apps"];
+pub const REQUIRED: [&str; 6] = [
+    "deploy",
+    "server",
+    "app",
+    "worker",
+    "agent-orbo-computer",
+    "apps",
+];
 
 /// The rest of what a deployment needs, which is not what it is checked for.
 pub const ALSO_COPIED: [&str; 7] = [

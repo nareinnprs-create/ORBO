@@ -1603,7 +1603,7 @@ mod tests {
         )
         .unwrap();
         let env = telemetry.runtime_env();
-        let install_id = telemetry.install_id().unwrap();
+        let _install_id = telemetry.install_id().unwrap();
         // The identity and the sample rate cross under the names the pinned third-party runtime
         // reads; everything ORBO owns is ORBO_-prefixed. Keep this closed list: a new entry must
         // be either a runtime literal (wave 3 removes it) or a filtered ORBO_ metadata key.

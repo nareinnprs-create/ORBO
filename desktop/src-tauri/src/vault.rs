@@ -1471,7 +1471,11 @@ mod tests {
             assert!(is_secret(key), "{key} would have been written to the file");
         }
         // G39/G40: provider secrets this deployment added must live in the OS store, not the file.
-        for key in ["APPLE_OAUTH_CLIENT_SECRET", "SCIM_BEARER_TOKEN", "ORBO_DESKTOP_HOST_TOKEN"] {
+        for key in [
+            "APPLE_OAUTH_CLIENT_SECRET",
+            "SCIM_BEARER_TOKEN",
+            "ORBO_DESKTOP_HOST_TOKEN",
+        ] {
             assert!(is_secret(key), "{key} would have been written to the file");
         }
         for key in [

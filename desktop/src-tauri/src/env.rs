@@ -1432,8 +1432,14 @@ HTTPS_PROXY=http://proxy:8080
         );
 
         assert_eq!(env["ORBO_INTELLIGENCE_API_URL"], "https://api.example");
-        assert_eq!(env["ORBO_INTELLIGENCE_GATEWAY_WS_URL"], "wss://realtime.example");
-        assert_eq!(env["ORBO_INTELLIGENCE_API_KEY"], "key-with-a-trailing-space");
+        assert_eq!(
+            env["ORBO_INTELLIGENCE_GATEWAY_WS_URL"],
+            "wss://realtime.example"
+        );
+        assert_eq!(
+            env["ORBO_INTELLIGENCE_API_KEY"],
+            "key-with-a-trailing-space"
+        );
         // Unchanged, and the reason the other three now match it.
         assert_eq!(env["OPENAI_API_KEY"], "sk-model");
     }
@@ -2953,7 +2959,11 @@ mod model_tests {
         let dir = temp_root("read2");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(".env");
-        std::fs::write(&path, "PRIVATE_THING=not-yours\nORBO_INTELLIGENCE_API_KEY=k\n").unwrap();
+        std::fs::write(
+            &path,
+            "PRIVATE_THING=not-yours\nORBO_INTELLIGENCE_API_KEY=k\n",
+        )
+        .unwrap();
         let found = already_set(&path, &["ORBO_INTELLIGENCE_API_KEY"]);
         assert_eq!(found.len(), 1);
         assert!(!found.contains_key("PRIVATE_THING"));
@@ -2963,7 +2973,10 @@ mod model_tests {
     /// No file is not an error; it is a first run.
     #[test]
     fn a_missing_file_reads_back_nothing() {
-        let found = already_set(Path::new("/nowhere/at/all/.env"), &["ORBO_INTELLIGENCE_API_KEY"]);
+        let found = already_set(
+            Path::new("/nowhere/at/all/.env"),
+            &["ORBO_INTELLIGENCE_API_KEY"],
+        );
         assert!(found.is_empty());
     }
 }

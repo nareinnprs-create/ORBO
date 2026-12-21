@@ -121,7 +121,8 @@ impl std::fmt::Display for Version {
 impl Ord for Version {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
         use std::cmp::Ordering;
-        let core = (self.major, self.minor, self.patch).cmp(&(other.major, other.minor, other.patch));
+        let core =
+            (self.major, self.minor, self.patch).cmp(&(other.major, other.minor, other.patch));
         if core != Ordering::Equal {
             return core;
         }
@@ -167,8 +168,8 @@ pub fn this_platform() -> String {
 /// Parse a `latest.json` manifest. Rejects a manifest whose version or any file sha256 is not
 /// well-formed, so a typo in the manifest cannot become a "download anything" instruction.
 pub fn parse_manifest(bytes: &[u8]) -> Result<UpdateManifest, String> {
-    let manifest: UpdateManifest =
-        serde_json::from_slice(bytes).map_err(|error| format!("invalid update manifest: {error}"))?;
+    let manifest: UpdateManifest = serde_json::from_slice(bytes)
+        .map_err(|error| format!("invalid update manifest: {error}"))?;
     if Version::parse(&manifest.version).is_none() {
         return Err(format!(
             "invalid update manifest: version '{}' is not semver",
@@ -199,8 +200,8 @@ pub fn evaluate(
 ) -> Result<CheckOutcome, String> {
     let latest = Version::parse(&manifest.version)
         .ok_or_else(|| format!("invalid update version '{}'", manifest.version))?;
-    let now = Version::parse(current)
-        .ok_or_else(|| format!("invalid current version '{current}'"))?;
+    let now =
+        Version::parse(current).ok_or_else(|| format!("invalid current version '{current}'"))?;
     if latest <= now {
         return Ok(CheckOutcome::UpToDate {
             latest: manifest.version.clone(),
@@ -505,8 +506,7 @@ mod tests {
             self
         }
         fn failing(mut self, url: &str, error: &str) -> Self {
-            self.responses
-                .insert(url.into(), Err(error.into()));
+            self.responses.insert(url.into(), Err(error.into()));
             self
         }
     }
@@ -618,10 +618,7 @@ mod tests {
     #[test]
     fn a_malformed_manifest_is_refused() {
         assert!(parse_manifest(b"not json").is_err());
-        assert!(parse_manifest(
-            br#"{"version":"not-semver","platforms":{}}"#
-        )
-        .is_err());
+        assert!(parse_manifest(br#"{"version":"not-semver","platforms":{}}"#).is_err());
         // A short or non-hex digest, or a non-https URL, is refused before anything downloads.
         let bad_sha = br#"{"version":"0.2.0","platforms":{"windows-x86_64":{"url":"https://x.test/a.exe","sha256":"abc"}}}"#;
         assert!(parse_manifest(bad_sha).is_err());
@@ -685,10 +682,7 @@ mod tests {
             IdleUpdate::new(std::time::Instant::now()),
             |_| {},
         );
-        assert_eq!(
-            *states.lock().unwrap(),
-            vec![UpdateState::default()]
-        );
+        assert_eq!(*states.lock().unwrap(), vec![UpdateState::default()]);
         assert!(fetcher.seen.lock().unwrap().is_empty());
     }
 
@@ -733,17 +727,15 @@ mod tests {
                 UpdatePhase::Ready,
             ]
         );
-        assert_eq!(
-            states.lock().unwrap()[1].version.as_deref(),
-            Some("0.2.0")
-        );
+        assert_eq!(states.lock().unwrap()[1].version.as_deref(), Some("0.2.0"));
         assert!(dir.join(installer_name("0.2.0", &this_platform())).exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn a_failing_check_reports_failed_without_throwing() {
-        let fetcher = FakeFetcher::new().failing("https://updates.example.test/latest.json", "HTTP 503");
+        let fetcher =
+            FakeFetcher::new().failing("https://updates.example.test/latest.json", "HTTP 503");
         let mut env = BTreeMap::new();
         env.insert(
             UPDATE_URL_ENV.into(),
@@ -770,7 +762,10 @@ mod tests {
         let base = std::time::Instant::now();
         let mut update = IdleUpdate::new(base);
         update.update_ready();
-        assert!(!ready_to_install(&mut update, base + Duration::from_secs(10)));
+        assert!(!ready_to_install(
+            &mut update,
+            base + Duration::from_secs(10)
+        ));
         assert!(ready_to_install(&mut update, base + IDLE_BEFORE_UPDATE));
         assert!(!ready_to_install(&mut update, base + IDLE_BEFORE_UPDATE));
     }
@@ -781,8 +776,14 @@ mod tests {
             installer_name("0.2.0", "windows-x86_64"),
             "orbo-0.2.0-windows-x86_64.exe"
         );
-        assert_eq!(installer_name("0.2.0", "macos-aarch64"), "orbo-0.2.0-macos-aarch64.dmg");
-        assert_eq!(installer_name("0.2.0", "linux-x86_64"), "orbo-0.2.0-linux-x86_64.AppImage");
+        assert_eq!(
+            installer_name("0.2.0", "macos-aarch64"),
+            "orbo-0.2.0-macos-aarch64.dmg"
+        );
+        assert_eq!(
+            installer_name("0.2.0", "linux-x86_64"),
+            "orbo-0.2.0-linux-x86_64.AppImage"
+        );
         assert_eq!(platform_key("windows", "x86_64"), "windows-x86_64");
     }
 }

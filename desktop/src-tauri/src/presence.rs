@@ -140,11 +140,7 @@ mod tests {
         );
         assert_eq!(
             *published.borrow(),
-            vec![
-                Presence::Running,
-                Presence::Unreachable,
-                Presence::Running
-            ]
+            vec![Presence::Running, Presence::Unreachable, Presence::Running]
         );
         // A stop already set runs no rounds at all.
         let stopped = Arc::new(AtomicBool::new(true));

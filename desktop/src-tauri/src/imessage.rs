@@ -86,7 +86,7 @@ pub fn is_handle(handle: &str) -> bool {
             && !h.chars().any(|c| c.is_whitespace());
     }
     let digits = h.chars().filter(|c| c.is_ascii_digit()).count();
-    digits >= 6 && digits <= 15 && h.chars().all(|c| c.is_ascii_digit() || "+- ".contains(c))
+    (6..=15).contains(&digits) && h.chars().all(|c| c.is_ascii_digit() || "+- ".contains(c))
 }
 
 /// Escape a value for a double-quoted AppleScript string literal. AppleScript strings use `\"`
@@ -158,9 +158,7 @@ pub fn send(handle: &str, text: &str) -> IMessageResult {
     }
     #[cfg(not(target_os = "macos"))]
     {
-        IMessageResult::unavailable(
-            "iMessage is only available on macOS with Messages signed in.",
-        )
+        IMessageResult::unavailable("iMessage is only available on macOS with Messages signed in.")
     }
 }
 
@@ -205,12 +203,13 @@ pub fn extract_attributed_body(blob: &[u8]) -> Option<String> {
     let mut start: Option<usize> = None;
     for (index, byte) in payload.iter().enumerate() {
         // Printable ASCII, tab/newline, or the lead byte of a UTF-8 multibyte sequence.
-        let printable = *byte == b'\n' || *byte == b'\t' || (0x20..=0x7e).contains(byte) || *byte >= 0xc2;
+        let printable =
+            *byte == b'\n' || *byte == b'\t' || (0x20..=0x7e).contains(byte) || *byte >= 0xc2;
         match (printable, start) {
             (true, None) => start = Some(index),
             (false, Some(begin)) => {
                 let length = index - begin;
-                if best.is_none_or(|(_, best_len)| length > best_len) {
+                if best.map_or(true, |(_, best_len)| length > best_len) {
                     best = Some((begin, length));
                 }
                 start = None;
@@ -220,7 +219,7 @@ pub fn extract_attributed_body(blob: &[u8]) -> Option<String> {
     }
     if let Some(begin) = start {
         let length = payload.len() - begin;
-        if best.is_none_or(|(_, best_len)| length > best_len) {
+        if best.map_or(true, |(_, best_len)| length > best_len) {
             best = Some((begin, length));
         }
     }
@@ -302,7 +301,14 @@ pub fn poll_inbound(after_rowid: i64, limit: usize) -> Vec<InboundMessage> {
             let attributed: Option<Vec<u8>> = row.get(3)?;
             let date: Option<i64> = row.get(4)?;
             let is_from_me: Option<i64> = row.get(5)?;
-            Ok((rowid, handle, text, attributed, date.unwrap_or(0), is_from_me.unwrap_or(0)))
+            Ok((
+                rowid,
+                handle,
+                text,
+                attributed,
+                date.unwrap_or(0),
+                is_from_me.unwrap_or(0),
+            ))
         }) else {
             return Vec::new();
         };
@@ -404,7 +410,10 @@ pub fn handle_bridge_request(
     send: &dyn Fn(&str, &str) -> IMessageResult,
 ) -> (u16, BridgeResponse) {
     let Some(token) = token else {
-        return (503, BridgeResponse::failed("The iMessage bridge has no host token configured."));
+        return (
+            503,
+            BridgeResponse::failed("The iMessage bridge has no host token configured."),
+        );
     };
     if !authorized(authorization, token) {
         return (401, BridgeResponse::failed("Unauthorized."));
@@ -606,8 +615,8 @@ mod tests {
 
     #[test]
     fn bad_handle_or_empty_text_is_a_failed_send_before_any_script() {
-        assert_eq!(send("bad handle", "hi").sent, false);
-        assert_eq!(send("+15551234567", "   ").sent, false);
+        assert!(!send("bad handle", "hi").sent);
+        assert!(!send("+15551234567", "   ").sent);
     }
 
     #[test]
@@ -633,8 +642,8 @@ mod tests {
         );
         // No text column: the readable run after the `NSAttributedString` header is the message.
         let blob = b"\x04\x0bstreamtyped\x81\xe0\x03\x84\x01@\x84\x84\x84\x19NSAttributedString\x00\x84\x01\x94\x84\x01+\x05Hello from body\x86";
-        let from_body = inbound_from_row(43, Some("a@icloud.com"), None, Some(blob), 0, false)
-            .unwrap();
+        let from_body =
+            inbound_from_row(43, Some("a@icloud.com"), None, Some(blob), 0, false).unwrap();
         assert_eq!(from_body.text, "Hello from body");
         // No handle, no text: skipped rather than half-filled.
         assert!(inbound_from_row(44, None, Some("hi"), None, 0, false).is_none());
@@ -689,8 +698,15 @@ mod tests {
         );
         // Malformed body.
         assert_eq!(
-            handle_bridge_request("POST", "/imessage", Some(&auth), b"nope", Some(token), &send_ok)
-                .0,
+            handle_bridge_request(
+                "POST",
+                "/imessage",
+                Some(&auth),
+                b"nope",
+                Some(token),
+                &send_ok
+            )
+            .0,
             400
         );
         // Success.
@@ -706,7 +722,8 @@ mod tests {
         assert!(response.ok);
         assert_eq!(response.error, None);
         // A guarded unavailable result is a 503, a failed send is a 502; both carry the sentence.
-        let unavailable = |_: &str, _: &str| IMessageResult::unavailable("iMessage is only available on macOS.");
+        let unavailable =
+            |_: &str, _: &str| IMessageResult::unavailable("iMessage is only available on macOS.");
         let (status, response) = handle_bridge_request(
             "POST",
             "/imessage",
@@ -717,16 +734,14 @@ mod tests {
         );
         assert_eq!(status, 503);
         assert!(!response.ok);
-        assert_eq!(response.error.as_deref(), Some("iMessage is only available on macOS."));
-        let failed = |_: &str, _: &str| IMessageResult::failed("Messages could not send the message.");
-        let (status, response) = handle_bridge_request(
-            "POST",
-            "/imessage",
-            Some(&auth),
-            body,
-            Some(token),
-            &failed,
+        assert_eq!(
+            response.error.as_deref(),
+            Some("iMessage is only available on macOS.")
         );
+        let failed =
+            |_: &str, _: &str| IMessageResult::failed("Messages could not send the message.");
+        let (status, response) =
+            handle_bridge_request("POST", "/imessage", Some(&auth), body, Some(token), &failed);
         assert_eq!(status, 502);
         assert_eq!(
             response.error.as_deref(),
@@ -740,14 +755,18 @@ mod tests {
         assert_eq!(bridge_token(&env), None);
         env.insert("ORBO_DESKTOP_HOST_TOKEN".into(), "short".into());
         assert_eq!(bridge_token(&env), None);
-        env.insert("ORBO_DESKTOP_HOST_TOKEN".into(), "  a-long-enough-token  ".into());
+        env.insert(
+            "ORBO_DESKTOP_HOST_TOKEN".into(),
+            "  a-long-enough-token  ".into(),
+        );
         assert_eq!(bridge_token(&env).as_deref(), Some("a-long-enough-token"));
     }
 
     #[test]
     fn inbound_polling_is_empty_off_macos_and_never_panics_on_a_missing_database() {
         // The override points at a file that does not exist; a missing chat.db is "no messages".
-        let missing = std::env::temp_dir().join(format!("orbo-no-chat-{}.db", rand::random::<u64>()));
+        let missing =
+            std::env::temp_dir().join(format!("orbo-no-chat-{}.db", rand::random::<u64>()));
         std::env::set_var("ORBO_IMESSAGE_DB", &missing);
         assert!(poll_inbound(0, 10).is_empty());
         std::env::remove_var("ORBO_IMESSAGE_DB");

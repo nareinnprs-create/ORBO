@@ -254,16 +254,10 @@ mod tests {
         let mut update = IdleUpdate::new(base);
         update.update_ready();
         update.turn_started(base + Duration::from_secs(2));
-        assert!(!update.should_install(
-            base + Duration::from_secs(10_000),
-            IDLE_BEFORE_UPDATE
-        ));
+        assert!(!update.should_install(base + Duration::from_secs(10_000), IDLE_BEFORE_UPDATE));
         update.turn_finished(base + Duration::from_secs(10_000));
         // The quiet clock restarts when the turn finishes.
-        assert!(!update.should_install(
-            base + Duration::from_secs(10_001),
-            IDLE_BEFORE_UPDATE
-        ));
+        assert!(!update.should_install(base + Duration::from_secs(10_001), IDLE_BEFORE_UPDATE));
         assert!(update.should_install(
             base + Duration::from_secs(10_000) + IDLE_BEFORE_UPDATE,
             IDLE_BEFORE_UPDATE
