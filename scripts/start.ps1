@@ -540,6 +540,12 @@ $botPort = Get-OrboPortSetting -Name 'BOT_PORT' -Fallback 4200
 $langgraphPort = Get-OrboPortSetting -Name 'LANGGRAPH_PORT' -Fallback 4201
 $supervisorPort = Get-OrboPortSetting -Name 'SUPERVISOR_PORT' -Fallback 4500
 $botProvider = (Get-OrboSetting -Name 'BOT_PROVIDER' -Fallback 'openai').Trim().ToLowerInvariant()
+# The two shipped Bot containers refuse to become healthy without a model key (they say so in
+# their logs). A laptop with no model key configured yet should still get the API, the app and
+# the managed coworker up, so the sample Bots are skipped until a key exists. Set BOT_PROVIDER
+# or any model key to include them.
+$modelKeyConfigured = -not [string]::IsNullOrWhiteSpace((Get-OrboSetting -Name 'OPENAI_API_KEY' -Fallback '')) -or -not [string]::IsNullOrWhiteSpace((Get-OrboSetting -Name 'ANTHROPIC_API_KEY' -Fallback '')) -or -not [string]::IsNullOrWhiteSpace((Get-OrboSetting -Name 'GOOGLE_API_KEY' -Fallback ''))
+if (-not $modelKeyConfigured) { $botProvider = 'none' }
 # Compared case-sensitively, as bash's `[ "$ONE_COMPUTER_EACH" = "true" ]` does: a .env that says
 # True is read the same by both stacks rather than quietly meaning something else here.
 $oneComputerEach = Get-OrboSetting -Name 'ORBO_ONE_COMPUTER_EACH' -Fallback 'true'
@@ -595,12 +601,15 @@ $services += 'orbo-computer'
 $services += 'orbo-browser'
 # The managed coworker uses LangGraph. The separate legacy sample only accepts OpenAI keys, so
 # requiring it would stop an Anthropic-only deployment from reaching its managed Bot.
-if ($botProvider -ceq 'anthropic') {
+if ($botProvider -ceq 'none') {
+  Write-OrboInfo '  orbo-bot/orbo-langgraph: skipped (no model key configured yet)'
+} elseif ($botProvider -ceq 'anthropic') {
   Write-OrboInfo '  orbo-bot: skipped for Anthropic (OpenAI-only sample)'
+  $services += 'orbo-langgraph'
 } else {
   $services += 'orbo-bot'
+  $services += 'orbo-langgraph'
 }
-$services += 'orbo-langgraph'
 
 $dockerProblem = Get-OrboDockerProblem
 if ($DryRun) {
@@ -630,11 +639,14 @@ if ($DryRun) {
   }
   Wait-OrboUrl -Url "http://localhost:$computerPort/health" -Name 'orbo-computer'
   Wait-OrboUrl -Url "http://localhost:$browserPort/health" -Name 'orbo-browser'
-  # orbo-bot is not waited for on an Anthropic deployment: it was never started.
-  if ($botProvider -cne 'anthropic') {
+  # orbo-bot / orbo-langgraph are not waited for when they were not started (no model key, or
+  # Anthropic for the OpenAI-only sample).
+  if ($botProvider -cne 'anthropic' -and $botProvider -cne 'none') {
     Wait-OrboUrl -Url "http://localhost:$botPort/health" -Name 'orbo-bot'
   }
-  Wait-OrboUrl -Url "http://localhost:$langgraphPort/health" -Name 'orbo-langgraph'
+  if ($botProvider -cne 'none') {
+    Wait-OrboUrl -Url "http://localhost:$langgraphPort/health" -Name 'orbo-langgraph'
+  }
 
   foreach ($table in @('agent_profiles', 'agent_preferences')) {
     $check = Invoke-OrboNative -FilePath 'docker' -ArgumentList @('compose', '-f', $ComposeFile, 'exec', '-T', 'postgres', 'psql', '-U', 'orbo', '-d', 'orbo', '-tAc', "select to_regclass('public.$table')")
