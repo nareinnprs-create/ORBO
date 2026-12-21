@@ -13,22 +13,18 @@ import { join } from "node:path";
  * one imports `index.ts`, opens real sockets against the port it listens on, and lets it launch
  * Chromium.
  *
- * ASKED FOR BY NAME, like `tests/smoke/journey.test.ts`, and for a related reason. `index.ts` imports
- * Playwright at module scope, `playwright` is declared only in this directory's own `package.json`,
- * and CI installs the root workspaces plus the two Bots and never this one. An ungated file would
- * therefore throw on import there, and `bun run test:ci` asserts a floor on the number of tests
- * executed, so that failure reddens the build rather than skipping quietly. Reading the flag before
- * the dynamic import below is what keeps the default suite honest on a machine where Playwright was
- * never installed:
+ * Runs by default, like every other test in this directory. `index.ts` imports Playwright at module
+ * scope, so a machine without Playwright or its Chromium fails loudly in `beforeAll` with the
+ * install command rather than skipping the guarantees:
  *
- *   bun run test:live-screen
+ *   cd agent-orbo-computer && bun install && bunx playwright install chromium
  *
  * Everything here is timing against a browser that has to start, so the waits are generous. They are
  * not the thing under test; what is under test is whether anything relaunches a browser nobody asked
  * to start, and whether input reaches a page it does not belong to.
  */
 
-const asked = process.env.ORBO_LIVE_SCREEN === "1";
+import { requireChromium } from "./browser-required";
 
 const TOKEN = "test-computer-token";
 
@@ -219,7 +215,7 @@ async function stopped(botId: string): Promise<boolean> {
 }
 
 beforeAll(async () => {
-  if (!asked) return;
+  await requireChromium();
   root = await mkdtemp(join(tmpdir(), "agent-computer-live-screen-"));
   const port = await freePort();
   BASE = `http://127.0.0.1:${port}`;
@@ -232,14 +228,12 @@ beforeAll(async () => {
   // demonstration-live.test.ts); otherwise the fixture page's loopback navigate is refused.
   process.env.EGRESS_POLICY_REQUIRED = "0";
   await mkdir(join(root, "profiles"), { recursive: true });
-  // After the environment is set, because the module reads it while it loads, and behind the flag,
-  // because this is the import that needs Playwright present.
+  // After the environment is set, because the module reads it while it loads.
   await import("../src/index");
   // A cold Playwright import on Windows can exceed the default 5s hook budget.
 }, 60_000);
 
 afterAll(async () => {
-  if (!asked) return;
   for (const close of closing) close();
   closing = [];
   // Every browser this file started, so the rest of the suite does not inherit a stray Chromium.
@@ -264,32 +258,29 @@ afterAll(async () => {
   // Chromium shutdown and the file would fail on its own cleanup rather than on anything it tested.
 }, 60_000);
 
-describe.skipIf(!asked)(
-  "a socket that closes while the browser is starting",
-  () => {
-    test("leaves nothing behind that starts the browser again", async () => {
-      // Failure 1, and the observable is deliberately not "is there a viewer": it is whether anything
-      // relaunches Chromium after somebody stopped it. The orphaned follow interval called
-      // `currentPage` every second, which is a launch path, so a stopped computer came back up.
-      const botId = "cold-close";
-      const viewer = watch(botId);
-      // Connected first, so the server's `open` is running and awaiting a page, then closed straight
-      // away. That is the window: closing before the connection is up never reaches the handler.
-      await viewer.connected;
-      viewer.close();
+describe("a socket that closes while the browser is starting", () => {
+  test("leaves nothing behind that starts the browser again", async () => {
+    // Failure 1, and the observable is deliberately not "is there a viewer": it is whether anything
+    // relaunches Chromium after somebody stopped it. The orphaned follow interval called
+    // `currentPage` every second, which is a launch path, so a stopped computer came back up.
+    const botId = "cold-close";
+    const viewer = watch(botId);
+    // Connected first, so the server's `open` is running and awaiting a page, then closed straight
+    // away. That is the window: closing before the connection is up never reaches the handler.
+    await viewer.connected;
+    viewer.close();
 
-      await wait(LAUNCH_MS);
-      // The launch really did produce a browser. Without this the whole case passes vacuously on a
-      // machine where the launch failed or is still going: nothing was cast, no follow loop existed,
-      // and the orphaned interval this exists to catch was never created.
-      expect(await stopped(botId)).toBe(true);
+    await wait(LAUNCH_MS);
+    // The launch really did produce a browser. Without this the whole case passes vacuously on a
+    // machine where the launch failed or is still going: nothing was cast, no follow loop existed,
+    // and the orphaned interval this exists to catch was never created.
+    expect(await stopped(botId)).toBe(true);
 
-      await staysStopped(botId);
-    }, 30_000);
-  },
-);
+    await staysStopped(botId);
+  }, 45_000);
+});
 
-describe.skipIf(!asked)("a socket that another connection replaced", () => {
+describe("a socket that another connection replaced", () => {
   test("cannot type into the screen that replaced it, and is told so", async () => {
     // Failure 3. The input handler dispatched through whatever the session held, so the replaced
     // window's keys went into the page the current viewer was watching, and the sender heard nothing
@@ -320,10 +311,10 @@ describe.skipIf(!asked)("a socket that another connection replaced", () => {
     const read = await api("/read", botId);
     const { text } = (await read.json()) as { text: string };
     expect(text).not.toContain("z");
-  }, 30_000);
+  }, 45_000);
 });
 
-describe.skipIf(!asked)("a superseded socket closing later", () => {
+describe("a superseded socket closing later", () => {
   test("does not take the screen down with it", async () => {
     // What #191 fixed, at the level where it can actually go wrong again. Replacement does not close
     // the socket it superseded, so that socket closes on its own schedule, which on an ordinary
@@ -362,10 +353,10 @@ describe.skipIf(!asked)("a superseded socket closing later", () => {
     );
 
     expect(second.errors).toEqual([]);
-  }, 30_000);
+  }, 45_000);
 });
 
-describe.skipIf(!asked)("printable punctuation from the live screen", () => {
+describe("printable punctuation from the live screen", () => {
   test("inserts a period using the browser key code sent by the surface", async () => {
     const botId = "punctuation";
     await api("/navigate", botId, {
@@ -431,46 +422,43 @@ describe.skipIf(!asked)("printable punctuation from the live screen", () => {
     );
 
     expect(viewer.errors).toEqual([]);
-  }, 30_000);
+  }, 45_000);
 });
 
-describe.skipIf(!asked)(
-  "the wheel, with the ownership check in front of it",
-  () => {
-    test("still refuses the casting socket while the Bot holds it", async () => {
-      // The control half of the reordering. The superseded case above runs with a person already
-      // holding the wheel, so the control check is passive there and a rewiring that dropped it would
-      // still pass. Here the socket genuinely owns the screen and nobody has taken control, which is
-      // the only arrangement where that check is the one doing the refusing.
-      const botId = "wheel";
-      await api("/navigate", botId, {
-        method: "POST",
-        body: JSON.stringify({ url: TYPING_PAGE }),
-      });
-      // A fresh Bot starts with Bot ownership; no handoff exists to release.
+describe("the wheel, with the ownership check in front of it", () => {
+  test("still refuses the casting socket while the Bot holds it", async () => {
+    // The control half of the reordering. The superseded case above runs with a person already
+    // holding the wheel, so the control check is passive there and a rewiring that dropped it would
+    // still pass. Here the socket genuinely owns the screen and nobody has taken control, which is
+    // the only arrangement where that check is the one doing the refusing.
+    const botId = "wheel";
+    await api("/navigate", botId, {
+      method: "POST",
+      body: JSON.stringify({ url: TYPING_PAGE }),
+    });
+    // A fresh Bot starts with Bot ownership; no handoff exists to release.
 
-      const viewer = watch(botId);
-      await viewer.casting;
+    const viewer = watch(botId);
+    await viewer.casting;
 
-      // A well-formed key message: a bare `{type:"key", key}` is refused by request validation
-      // ("A key message needs an event.") before the control check this test is about is reached.
-      viewer.socket.send(keyDown("q", "KeyQ"));
+    // A well-formed key message: a bare `{type:"key", key}` is refused by request validation
+    // ("A key message needs an event.") before the control check this test is about is reached.
+    viewer.socket.send(keyDown("q", "KeyQ"));
 
-      await until(
-        () => viewer.errors.length > 0,
-        5_000,
-        "the owner to be told to take control first",
-      );
-      expect(viewer.errors.some((e) => /control/i.test(e))).toBe(true);
+    await until(
+      () => viewer.errors.length > 0,
+      5_000,
+      "the owner to be told to take control first",
+    );
+    expect(viewer.errors.some((e) => /control/i.test(e))).toBe(true);
 
-      const read = await api("/read", botId);
-      const { text } = (await read.json()) as { text: string };
-      expect(text).not.toContain("q");
-    }, 30_000);
-  },
-);
+    const read = await api("/read", botId);
+    const { text } = (await read.json()) as { text: string };
+    expect(text).not.toContain("q");
+  }, 45_000);
+});
 
-describe.skipIf(!asked)("stopping the computer out from under a viewer", () => {
+describe("stopping the computer out from under a viewer", () => {
   test("takes the screen down and does not come back", async () => {
     // Failure 2. Stopping released the wheel and left the viewer alone, so the follow loop's next
     // tick asked for a page, which starts a browser, and the computer somebody had just stopped was
@@ -488,7 +476,7 @@ describe.skipIf(!asked)("stopping the computer out from under a viewer", () => {
     );
 
     await staysStopped(botId);
-  }, 30_000);
+  }, 45_000);
 
   test("the same holds when the computer is reset rather than stopped", async () => {
     // Reset wipes the profile as well, and had the identical hole: it released the wheel and never
@@ -507,10 +495,10 @@ describe.skipIf(!asked)("stopping the computer out from under a viewer", () => {
     );
 
     await staysStopped(botId);
-  }, 30_000);
+  }, 45_000);
 });
 
-describe.skipIf(!asked)("typing into a screen that is still opening", () => {
+describe("typing into a screen that is still opening", () => {
   test("is told the screen is starting, not that it ended", async () => {
     // The reason there are three standings rather than two. A socket mid-launch owns a claim and no
     // cast, exactly like a socket that was superseded, and answering both the same way tells somebody
@@ -531,7 +519,7 @@ describe.skipIf(!asked)("typing into a screen that is still opening", () => {
   }, 40_000);
 });
 
-describe.skipIf(!asked)("a screen whose browser will not start", () => {
+describe("a screen whose browser will not start", () => {
   test("says so and leaves nothing holding the session", async () => {
     // `open`'s catch. A file sits where this Bot's profile directory would go, so Chromium cannot
     // launch and `currentPage` throws while the claim is already held. The socket is told and closed,

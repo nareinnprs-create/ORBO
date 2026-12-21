@@ -86,6 +86,10 @@ function firstSvid(
   });
 }
 
+function isWindowsNamedPipe(path: string): boolean {
+  return process.platform === "win32" && /^\\\\\.\\pipe\\/i.test(path);
+}
+
 export async function identity(): Promise<Identity | null> {
   if (!SOCKET) return null;
   if (cached || attempted) return cached;
@@ -102,6 +106,14 @@ export async function identity(): Promise<Identity | null> {
     const code = (error as NodeJS.ErrnoException).code;
     unavailable =
       code === "ENOENT" || code === "ENOTDIR" ? "missing" : "unreadable";
+  }
+  /*
+   * A Windows named pipe is how the Workload API endpoint is spelled there (`\\.\pipe\...`). Node's
+   * `stat` reports a pipe as a regular file, so the Unix-socket check above cannot see it; the
+   * path convention is what names it a pipe, and the endpoint is asked over it like any socket.
+   */
+  if (unavailable === "not a Unix socket" && isWindowsNamedPipe(SOCKET)) {
+    unavailable = undefined;
   }
   if (unavailable) {
     console.warn(

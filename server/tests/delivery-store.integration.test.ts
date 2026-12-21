@@ -1,6 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { Socket } from "node:net";
 import { and, eq, inArray } from "drizzle-orm";
 import { createDatabase, type Database } from "../src/db/client";
 import { agents, channels, users } from "../src/db/schema/core";
@@ -12,54 +11,14 @@ import {
 import { workItems } from "../src/db/schema/work";
 import { createDeliveryStore, type DeliveryStore } from "../src/delivery/store";
 import { TEST_POOL, testDatabaseUrl } from "./support/database";
+import { startScratchPostgres } from "./support/scratch-postgres";
 
-// Requires live Postgres via Docker/CI — skipped cleanly without one.
-function canConnect(
-  host: string,
-  port: number,
-  timeoutMs: number,
-): Promise<boolean> {
-  return new Promise((resolve) => {
-    const socket = new Socket();
-    let settled = false;
-    const done = (ok: boolean) => {
-      if (settled) return;
-      settled = true;
-      socket.destroy();
-      resolve(ok);
-    };
-    socket.setTimeout(timeoutMs);
-    socket.once("connect", () => done(true));
-    socket.once("timeout", () => done(false));
-    socket.once("error", () => done(false));
-    socket.connect(port, host);
-  });
-}
+// A reachable TEST_DATABASE_URL is used as-is; otherwise a scratch pgvector container is started
+// and migrated, so the suite runs on a default checkout and fails loudly when neither is possible.
+const scratch = await startScratchPostgres();
+process.env.TEST_DATABASE_URL = scratch.url;
 
-let cachedUrl: string | null = null;
-try {
-  cachedUrl = testDatabaseUrl();
-} catch {
-  // No test database configured: the suite below stays skipped.
-  cachedUrl = null;
-}
-
-let livePostgres = false;
-if (cachedUrl) {
-  try {
-    const url = new URL(cachedUrl);
-    livePostgres = await canConnect(
-      url.hostname || "localhost",
-      url.port ? Number(url.port) : 5432,
-      2_000,
-    );
-  } catch {
-    // Unparseable test URL: the suite below stays skipped.
-    livePostgres = false;
-  }
-}
-
-describe.skipIf(!livePostgres)("delivery store", () => {
+describe("delivery store", () => {
   let db: Database;
   let store: DeliveryStore;
   const prefix = `delivery-${randomUUID()}`;
@@ -105,6 +64,7 @@ describe.skipIf(!livePostgres)("delivery store", () => {
     await db.delete(channels).where(eq(channels.id, channel));
     await db.delete(agents).where(eq(agents.id, bot));
     await db.$client.end({ timeout: 5 });
+    await scratch.stop();
   });
   test("verified provider identity cannot transfer between actors and disabled source stops matching", async () => {
     const input = {

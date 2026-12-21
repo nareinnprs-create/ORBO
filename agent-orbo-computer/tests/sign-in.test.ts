@@ -14,13 +14,13 @@ import { fillSignIn, originOfUrl, parseSignInFill } from "../src/sign-in";
  * on 127.0.0.1: the login is typed by this process, only on the origin it was meant for, and neither
  * the snapshot nor the answer ever shows the password back.
  *
- * The browser half is asked for by name, like `follows-popup.test.ts`: it launches a real Chromium,
- * which the machine running `bun test` is not required to have, so Playwright is imported only then.
+ * Runs by default. It launches a real Chromium, so a machine without Playwright or its browser fails
+ * loudly in `beforeAll` with the install command rather than skipping:
  *
- *   cd agent-orbo-computer && bunx playwright install chromium
- *   ORBO_COMPUTER_BROWSER=1 bun test tests/sign-in.test.ts
+ *   cd agent-orbo-computer && bun install && bunx playwright install chromium
  */
-const asked = process.env.ORBO_COMPUTER_BROWSER === "1";
+import { requireChromium } from "./browser-required";
+
 const PASSWORD = "hunter2-not-for-the-model";
 let browser: Browser;
 let server: ReturnType<typeof Bun.serve>;
@@ -62,8 +62,7 @@ beforeAll(async () => {
     },
   });
   origin = `http://127.0.0.1:${server.port}`;
-  if (!asked) return;
-  const { chromium } = await import("playwright");
+  const { chromium } = await requireChromium();
   browser = await chromium.launch();
 });
 
@@ -96,7 +95,7 @@ describe("parsing what the server sends", () => {
   });
 });
 
-describe.skipIf(!asked)("typing a login", () => {
+describe("typing a login", () => {
   test("fills and submits a one-step form, and reports only the outcome", async () => {
     const tab = await open("/login");
     const result = await fillSignIn(tab, {
@@ -154,7 +153,7 @@ describe.skipIf(!asked)("typing a login", () => {
   });
 });
 
-describe.skipIf(!asked)("secrets typed into the page are not read back", () => {
+describe("secrets typed into the page are not read back", () => {
   test("the aria snapshot shows a password's value, and the masked snapshot does not", async () => {
     const tab = await browser.newPage();
     await tab.setContent(`<form>

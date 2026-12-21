@@ -2,6 +2,7 @@ import { afterEach, expect, spyOn, test } from "bun:test";
 import * as fsPromises from "node:fs/promises";
 import {
   chmod,
+  type lstat,
   mkdir,
   mkdtemp,
   readFile,
@@ -19,11 +20,15 @@ import {
   mountDesktopConnectionFailure,
 } from "../src/desktop-connection-failure";
 import {
+  type CredentialReadSeam,
   createProviderOAuthProxy,
   type ModelOAuthRecord,
   mountProviderOAuthProxy,
 } from "../src/provider-oauth";
-import { lockProviderCredentials } from "../src/provider-oauth-lock";
+import {
+  type CredentialLockSeam,
+  lockProviderCredentials,
+} from "../src/provider-oauth-lock";
 
 const cleanup: (() => Promise<void> | void)[] = [];
 afterEach(async () => {
@@ -54,6 +59,10 @@ function record(overrides: Partial<ModelOAuthRecord> = {}): ModelOAuthRecord {
 async function fixture(
   current: ModelOAuthRecord,
   handler: (request: Request) => Response | Promise<Response>,
+  seams: {
+    fs?: CredentialReadSeam;
+    lock?: CredentialLockSeam;
+  } = {},
 ) {
   const root = await mkdtemp(join(tmpdir(), "orbo-model-oauth-"));
   cleanup.push(() => rm(root, { recursive: true, force: true }));
@@ -71,6 +80,7 @@ async function fixture(
         destinations.push(url.href);
         return fetch(new URL(url.pathname, server.url), init);
       },
+      ...seams,
     }),
   );
   mountDesktopConnectionFailure(app, "test-host-token");
@@ -433,7 +443,8 @@ test("credential file paths must be absolute", () => {
 
 // Creating a symlink on Windows needs SeCreateSymbolicLinkPrivilege (Developer Mode or elevation);
 // without it the call fails with EPERM. The probe creates one real link rather than asking the
-// platform, so a machine where links work still exercises the refusal.
+// platform, so a machine where links work still exercises the refusal against a real link, and
+// one where they do not uses the credential-reader seam to reproduce the same refusal.
 async function canCreateSymlinks() {
   const directory = await mkdtemp(join(tmpdir(), "orbo-symlink-probe-"));
   try {
@@ -447,15 +458,42 @@ async function canCreateSymlinks() {
 }
 const symlinksAvailable = await canCreateSymlinks();
 
+// What a symlinked credential file looks like to `readRecord`: a non-file lstat entry on Windows
+// and ELOOP from O_NOFOLLOW on POSIX. Only the branch the host platform takes is exercised.
+function symlinkSeams(): { fs: CredentialReadSeam } {
+  const eloop = Object.assign(new Error("too many levels of symbolic links"), {
+    code: "ELOOP",
+  });
+  const stat = {
+    isFile: () => false,
+    isSymbolicLink: () => true,
+    isDirectory: () => false,
+    ino: 1n,
+    dev: 1n,
+  } as unknown as Awaited<ReturnType<typeof lstat>>;
+  return {
+    fs: {
+      lstat: async () => stat,
+      open: async () => {
+        throw eloop;
+      },
+    },
+  };
+}
+
 test.each(["world-readable", "symlink", "oversized", "missing-quota"] as const)(
   "%s credential files are refused before provider I/O",
   async (kind) => {
     // POSIX mode bits do not exist on NTFS; the check is a no-op there.
     if (kind === "world-readable" && process.platform === "win32") return;
-    if (kind === "symlink" && !symlinksAvailable) return;
-    const f = await fixture(record(), () => new Response("must not be called"));
+    const simulatedSymlink = kind === "symlink" && !symlinksAvailable;
+    const f = await fixture(
+      record(),
+      () => new Response("must not be called"),
+      simulatedSymlink ? symlinkSeams() : {},
+    );
     if (kind === "world-readable") await chmod(f.file, 0o644);
-    if (kind === "symlink") {
+    if (kind === "symlink" && !simulatedSymlink) {
       const target = `${f.file}.target`;
       await writeFile(target, JSON.stringify(record()), { mode: 0o600 });
       await rm(f.file);
@@ -588,22 +626,44 @@ test("a lock timeout returns a retryable failure without consuming a refresh tok
   }
 }, 20000);
 
-test.skipIf(!symlinksAvailable)(
-  "a redirected lock inode is rejected before a provider exchange",
-  async () => {
-    const f = await fixture(
-      record({ expiresAt: 1 }),
-      () => new Response("must not be called"),
-    );
-    await mkdir(`${f.file}.lock`, { mode: 0o700 });
-    const target = `${f.file}.untouched`;
-    await writeFile(target, "untouched", { mode: 0o600 });
+test("a redirected lock inode is rejected before a provider exchange", async () => {
+  // On a host that cannot create a symbolic link, the lock seam reproduces the same refusal
+  // the platform's lock opener gives a redirected inode: ELOOP from O_NOFOLLOW on POSIX, the
+  // reparse-point rejection on Windows.
+  const simulated = !symlinksAvailable;
+  const eloop = Object.assign(new Error("too many levels of symbolic links"), {
+    code: "ELOOP",
+  });
+  const f = await fixture(
+    record({ expiresAt: 1 }),
+    () => new Response("must not be called"),
+    simulated
+      ? {
+          lock: {
+            open: async () => {
+              throw eloop;
+            },
+            windowsLock: async () => {
+              throw new Error("Invalid credential lock file.");
+            },
+          },
+        }
+      : {},
+  );
+  await mkdir(`${f.file}.lock`, { mode: 0o700 });
+  const target = `${f.file}.untouched`;
+  await writeFile(target, "untouched", { mode: 0o600 });
+  if (simulated) {
+    await writeFile(join(`${f.file}.lock`, "owner.lock"), "untouched", {
+      mode: 0o600,
+    });
+  } else {
     await symlink(target, join(`${f.file}.lock`, "owner.lock"));
-    expect((await f.ask()).status).toBe(503);
-    expect(f.destinations).toEqual([]);
-    expect(await readFile(target, "utf8")).toBe("untouched");
-  },
-);
+  }
+  expect((await f.ask()).status).toBe(503);
+  expect(f.destinations).toEqual([]);
+  expect(await readFile(target, "utf8")).toBe("untouched");
+});
 
 test("Windows validates the opened credential identity before reading a replaced path", async () => {
   const f = await fixture(record({ provider: "xai" }), () =>

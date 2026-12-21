@@ -1,7 +1,41 @@
 import { afterEach, expect, test } from "bun:test";
+import { existsSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+
+/**
+ * The bash that can run a POSIX pipeline on this host.
+ *
+ * POSIX platforms have one on PATH. On Windows, PATH's `bash` is the inbox WSL stub, which starts a
+ * distribution rather than a script; Git for Windows ships the real one, so its usual install
+ * locations are asked first. There is no silent skip when neither exists: the test below fails
+ * loudly, because a log pipe that is not exercised is a log pipe nobody has checked.
+ */
+function hostBash(): string {
+  if (process.platform !== "win32") return "bash";
+  const roots = [
+    process.env.ProgramFiles,
+    process.env["ProgramFiles(x86)"],
+    process.env.LOCALAPPDATA && join(process.env.LOCALAPPDATA, "Programs"),
+  ].filter((root): root is string => Boolean(root));
+  for (const root of roots) {
+    for (const candidate of [
+      join(root, "Git", "bin", "bash.exe"),
+      join(root, "Git", "usr", "bin", "bash.exe"),
+    ]) {
+      if (existsSync(candidate)) return candidate;
+    }
+  }
+  const onPath = Bun.which("bash");
+  const inbox = process.env.SystemRoot
+    ? join(process.env.SystemRoot, "system32", "bash.exe").toLowerCase()
+    : "";
+  if (onPath && onPath.toLowerCase() !== inbox) return onPath;
+  throw new Error(
+    "This test needs bash (Git for Windows on Windows) to run the `bun ... 2>&1 | cat` log pipe.",
+  );
+}
 
 const createdDirectories: string[] = [];
 const expectedTail =
@@ -55,7 +89,7 @@ async function runBun(directory: string, script: string) {
 
 async function runBunThroughLogPipe(directory: string, script: string) {
   const proc = Bun.spawn(
-    ["bash", "-o", "pipefail", "-c", 'bun "$1" 2>&1 | cat', "bash", script],
+    [hostBash(), "-o", "pipefail", "-c", 'bun "$1" 2>&1 | cat', "bash", script],
     {
       cwd: directory,
       stdout: "pipe",
@@ -89,23 +123,19 @@ test("preserves the child stderr tail before returning the child status", async 
   expect(child.stderr).toContain(expectedTail);
 }, 30_000);
 
-// The log-pipe wrapper is `bash -o pipefail | cat`, a POSIX shell pipeline; Windows CI runners have
-// no bash on PATH. The script under test (test-ci.ts) is still exercised by the direct run above,
-// which needs no shell.
-test.skipIf(process.platform === "win32")(
-  "the log pipe preserves the child stderr tail before returning the child status",
-  async () => {
-    const directory = await createProjectWithFailingTest();
-    const fixedWrapper = await runBunThroughLogPipe(
-      directory,
-      join(import.meta.dir, "test-ci.ts"),
-    );
-    expect(fixedWrapper.exitCode).toBe(7);
-    expect(fixedWrapper.stderr).toBe("");
-    expect(fixedWrapper.stdout).toContain(expectedTail);
-    expect(fixedWrapper.stdout).toContain(
-      'error: script "test" exited with code 7',
-    );
-  },
-  30_000,
-);
+// The log-pipe wrapper is `bash -o pipefail | cat`, a POSIX shell pipeline. On Windows it runs under
+// Git for Windows' bash; `hostBash()` throws with a sentence naming the missing shell if there is
+// none, so a host without bash fails the test instead of quietly skipping it.
+test("the log pipe preserves the child stderr tail before returning the child status", async () => {
+  const directory = await createProjectWithFailingTest();
+  const fixedWrapper = await runBunThroughLogPipe(
+    directory,
+    join(import.meta.dir, "test-ci.ts"),
+  );
+  expect(fixedWrapper.exitCode).toBe(7);
+  expect(fixedWrapper.stderr).toBe("");
+  expect(fixedWrapper.stdout).toContain(expectedTail);
+  expect(fixedWrapper.stdout).toContain(
+    'error: script "test" exited with code 7',
+  );
+}, 30_000);

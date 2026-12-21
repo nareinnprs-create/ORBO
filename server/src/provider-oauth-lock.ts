@@ -4,10 +4,20 @@ import { join } from "node:path";
 
 export class CredentialLockUnavailable extends Error {}
 
+/**
+ * The two platform-specific ways a lock file is opened, injectable so a test can exercise the
+ * symlink/reparse-point refusal on a machine where creating a real link is not permitted.
+ */
+export type CredentialLockSeam = {
+  open?: typeof open;
+  windowsLock?: (path: string) => Promise<() => Promise<void>>;
+};
+
 // Both writers keep this directory and inode permanently. Never remove a held lock:
 // another opener could then lock a different inode. Empty legacy directories work too.
 export async function lockProviderCredentials(
   file: string,
+  seam: CredentialLockSeam = {},
 ): Promise<() => Promise<void>> {
   try {
     const directory = `${file}.lock`;
@@ -28,8 +38,8 @@ export async function lockProviderCredentials(
       throw new Error("The credential lock directory is not private.");
     const path = join(directory, "owner.lock");
     return process.platform === "win32"
-      ? await windowsLock(path)
-      : await unixLock(path);
+      ? await (seam.windowsLock ?? windowsLock)(path)
+      : await unixLock(path, seam.open ?? open);
   } catch {
     throw new CredentialLockUnavailable(
       "The model credential store is busy or unavailable.",
@@ -37,14 +47,17 @@ export async function lockProviderCredentials(
   }
 }
 
-async function unixLock(path: string): Promise<() => Promise<void>> {
+async function unixLock(
+  path: string,
+  openLock: typeof open,
+): Promise<() => Promise<void>> {
   const ffi = await import("bun:ffi");
   const mac = process.platform === "darwin";
   const library = ffi.dlopen(mac ? "/usr/lib/libSystem.B.dylib" : "libc.so.6", {
     flock: { args: ["i32", "i32"], returns: "i32" },
     [mac ? "__error" : "__errno_location"]: { args: [], returns: "ptr" },
   });
-  const handle = await open(
+  const handle = await openLock(
     path,
     constants.O_CREAT | constants.O_RDWR | constants.O_NOFOLLOW,
     0o600,

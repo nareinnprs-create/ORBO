@@ -97,9 +97,31 @@ export const DEFAULT_WORKSPACE_LIMITS: WorkspaceLimits = {
   downloadBytes: 100 * 1024 * 1024,
 };
 
+/**
+ * The filesystem operations that follow links: `realpath`, `lstat` and `readlink`.
+ *
+ * A seam for tests, not a feature: on Windows a file symlink needs SeCreateSymbolicLinkPrivilege
+ * (Developer Mode or elevation) and cannot be created on an ordinary account, so the confinement
+ * checks could not be exercised against a real link there. The default is the real `node:fs`;
+ * a test on such a host substitutes an adapter that reports the link the platform cannot make,
+ * and the real file operations still run against the real temporary directory.
+ */
+export type WorkspaceLinks = {
+  realpath(path: string): Promise<string>;
+  lstat(path: string): Promise<{
+    isSymbolicLink(): boolean;
+    isDirectory(): boolean;
+    isFile(): boolean;
+  }>;
+  readlink(path: string): Promise<string>;
+};
+
+const REAL_LINKS: WorkspaceLinks = { realpath, lstat, readlink };
+
 export function createWorkspace(
   rootPath: string,
   limits: WorkspaceLimits = DEFAULT_WORKSPACE_LIMITS,
+  links: WorkspaceLinks = REAL_LINKS,
 ) {
   /**
    * Turn a Bot's requested path into a real one inside the workspace, or refuse.
@@ -129,7 +151,7 @@ export function createWorkspace(
       );
     }
 
-    const root = await realpath(rootPath);
+    const root = await links.realpath(rootPath);
     const target = resolve(root, wanted);
     assertInside(root, target);
 
@@ -138,14 +160,14 @@ export function createWorkspace(
     const anchor = forWrite ? dirname(target) : target;
     let realAnchor: string;
     try {
-      realAnchor = await realpath(anchor);
+      realAnchor = await links.realpath(anchor);
     } catch {
       if (!forWrite) {
         throw new WorkspaceFileNotFoundError(`There is no file at ${wanted}.`);
       }
       // The parent directory does not exist yet. Walk up to the nearest one that does and verify it,
       // so a write into a new subdirectory is allowed but cannot be aimed through a symlink.
-      realAnchor = await nearestExistingAncestor(root, anchor);
+      realAnchor = await nearestExistingAncestor(root, anchor, links);
     }
     assertInside(root, realAnchor, wanted);
 
@@ -171,7 +193,7 @@ export function createWorkspace(
      * trail afterwards. A permissive workspace is a decision a deployment can make. A trail that
      * describes a different file from the one on disk is not.
      */
-    const landing = await writeDestination(target, wanted);
+    const landing = await writeDestination(target, wanted, links);
     if (landing === target) return target;
 
     // A link was followed, so the destination gets the checks the requested path already passed:
@@ -181,7 +203,7 @@ export function createWorkspace(
      * destination that still runs through a symlinked ancestor refuses a link that points straight
      * back inside, which is what happens wherever the workspace sits behind one.
      */
-    const holder = await realpath(dirname(landing)).catch(() => null);
+    const holder = await links.realpath(dirname(landing)).catch(() => null);
     if (holder === null) {
       throw new WorkspacePathError(
         `${wanted} points at somewhere that does not exist, so where a write would land cannot be established.`,
@@ -208,7 +230,7 @@ export function createWorkspace(
       entries: WorkspaceEntry[];
       truncated: boolean;
     }> {
-      const root = await realpath(rootPath);
+      const root = await links.realpath(rootPath);
       // "." and "" both mean the workspace itself, which `resolvePath` would reject as a bare relative
       // path with nothing in it. Anything else goes through the same confinement as a read.
       const start =
@@ -397,14 +419,15 @@ const MAX_LINK_HOPS = 32;
 async function writeDestination(
   target: string,
   shown: string,
+  links: WorkspaceLinks,
 ): Promise<string> {
   let current = target;
   for (let hop = 0; hop <= MAX_LINK_HOPS; hop += 1) {
-    const entry = await lstat(current).catch(() => null);
+    const entry = await links.lstat(current).catch(() => null);
     // Nothing there, or something that is not a link. This is where the write lands.
     if (entry === null || !entry.isSymbolicLink()) return current;
     // A relative link is relative to the directory the link sits in, not to the workspace root.
-    current = resolve(dirname(current), await readlink(current));
+    current = resolve(dirname(current), await links.readlink(current));
   }
   throw new WorkspacePathError(
     `${shown} is a chain of links that does not settle, so where a write would land cannot be established.`,
@@ -415,11 +438,12 @@ async function writeDestination(
 async function nearestExistingAncestor(
   root: string,
   target: string,
+  links: WorkspaceLinks,
 ): Promise<string> {
   let current = target;
   for (;;) {
     try {
-      return await realpath(current);
+      return await links.realpath(current);
     } catch {
       const parent = dirname(current);
       if (parent === current) {

@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
-import { existsSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { playwrightInstalled } from "./browser-required";
 
 const original = { ...process.env };
 afterEach(() => {
@@ -16,13 +16,14 @@ afterEach(() => {
   }
 });
 
-// The root CI install deliberately excludes this separately deployed package's dependencies.
-describe.skipIf(
-  !existsSync(join(import.meta.dir, "../node_modules/playwright/package.json")),
-)("persistent launch options", () => {
+describe("persistent launch options", () => {
   test.each(["managed", "local-chrome"])(
     "%s passes the runtime to the persistent launcher",
     async (backend) => {
+      expect(
+        playwrightInstalled(),
+        "Playwright is not installed. Run `cd agent-orbo-computer && bun install && bunx playwright install chromium`.",
+      ).toBe(true);
       const { chromium } = await import("playwright");
       process.env.ORBO_COMPUTER_BROWSER_BACKEND = backend;
       delete process.env.ORBO_COMPUTER_BROWSER_MODE;

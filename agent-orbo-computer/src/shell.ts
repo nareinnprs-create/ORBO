@@ -1,4 +1,6 @@
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 
 import { egressShellEnvironment, splitProxyCredentials } from "./egress";
 
@@ -211,7 +213,16 @@ function clamp(text: string): { text: string; truncated: boolean } {
 export function createShell(
   workspaceDir: string,
   sourceEnv: NodeJS.ProcessEnv = process.env,
+  options: {
+    /**
+     * The bash binary to run commands through. `/bin/bash` in the container the computer ships in;
+     * a caller on a host without that path (the tests on Windows, where Git for Windows provides
+     * bash at its own location) names the bash it wants instead of skipping the shell's checks.
+     */
+    shellPath?: string;
+  } = {},
 ) {
+  const shellPath = options.shellPath ?? defaultShellPath();
   return {
     async run(input: {
       command: string;
@@ -264,7 +275,15 @@ export function createShell(
        * runs on and the caller waits for the transport to give up instead. Killing the negative pid
        * signals the whole group.
        */
-      const child = spawn("/bin/bash", ["-c", input.command], {
+      /*
+       * Windows has no process groups to signal, and Git Bash's MSYS processes (`sleep`, `cat`)
+       * are reparented out of the Windows tree, so `taskkill /T` leaves a pipeline holding the
+       * pipes. On Windows the MSYS process group is found by diffing `ps -W` around the spawn and
+       * killed through Git Bash's own `kill`; POSIX keeps the group kill below.
+       */
+      const msysGroupBefore =
+        process.platform === "win32" ? msysBashGroups(shellPath) : undefined;
+      const child = spawn(shellPath, ["-c", input.command], {
         cwd: workspaceDir,
         // The egress filter's address last, so a command cannot be pointed around it.
         env: {
@@ -273,6 +292,12 @@ export function createShell(
         },
         detached: true,
       });
+      const msysGroup =
+        msysGroupBefore === undefined
+          ? undefined
+          : msysBashGroups(shellPath).find(
+              (pgid) => !msysGroupBefore.includes(pgid),
+            );
 
       let timedOut = false;
 
@@ -322,6 +347,23 @@ export function createShell(
       const stop = () => {
         const { pid } = child;
         if (pid === undefined) return;
+        if (process.platform === "win32") {
+          try {
+            if (msysGroup !== undefined) {
+              spawnSync(shellPath, ["-c", `kill -9 -${msysGroup}`], {
+                stdio: "ignore",
+              });
+            }
+            // The launcher and whatever the tree still holds; the MSYS group above is what the
+            // POSIX group kill would have caught.
+            spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"], {
+              stdio: "ignore",
+            });
+          } catch {
+            // Already gone, or the tree went with it. Nothing left to stop.
+          }
+          return;
+        }
         try {
           // The group, so nothing the command backgrounded outlives it.
           process.kill(-pid, "SIGKILL");
@@ -374,3 +416,66 @@ export function createShell(
 }
 
 export type Shell = ReturnType<typeof createShell>;
+
+/**
+ * The bash a command runs through when the caller does not name one.
+ *
+ * `/bin/bash` in the container the computer ships in. On Windows there is no `/bin/bash`: the inbox
+ * `C:\Windows\System32\bash.exe` is the WSL stub, which starts a distribution rather than running
+ * `-c`, and Git for Windows ships the bash the product expects, so it is found by its install path
+ * (or on PATH). Same discovery as the shell tests use. If none is found the default is returned and
+ * the spawn fails the command with a clear error rather than this module guessing.
+ */
+function defaultShellPath(): string {
+  if (process.platform !== "win32") return "/bin/bash";
+  const roots = [
+    process.env.ProgramFiles,
+    process.env["ProgramFiles(x86)"],
+    process.env.LOCALAPPDATA && join(process.env.LOCALAPPDATA, "Programs"),
+  ].filter((root): root is string => Boolean(root));
+  for (const root of roots) {
+    for (const candidate of [
+      join(root, "Git", "bin", "bash.exe"),
+      join(root, "Git", "usr", "bin", "bash.exe"),
+    ]) {
+      if (existsSync(candidate)) return candidate;
+    }
+  }
+  const onPath = Bun.which("bash");
+  const inbox = process.env.SystemRoot
+    ? join(process.env.SystemRoot, "system32", "bash.exe").toLowerCase()
+    : "";
+  if (onPath && onPath.toLowerCase() !== inbox) return onPath;
+  return "/bin/bash";
+}
+
+/**
+ * The MSYS bash process groups visible to Git Bash on Windows, as `ps -W` reports them.
+ *
+ * `ps -W` is the MSYS process table: the first columns are the MSYS pid, ppid and pgid, and the
+ * path of the executable. Only the `/usr/bin/bash` rows are needed: a command's pipeline runs in
+ * the group of the bash that started it, and the pipeline's own processes (`sleep`, `cat`) share
+ * that group. Comparing the table before and after a spawn names the group of the command just
+ * started. Absent on POSIX, and empty when the table cannot be read, which leaves the stop a
+ * best-effort `taskkill` rather than a failure.
+ */
+function msysBashGroups(shellPath: string): number[] {
+  try {
+    const result = spawnSync(shellPath, ["-c", "ps -W"], {
+      encoding: "utf8",
+      timeout: 5_000,
+    });
+    if (result.status !== 0 || typeof result.stdout !== "string") return [];
+    const groups: number[] = [];
+    for (const line of result.stdout.split(/\r?\n/)) {
+      const columns = line.trim().split(/\s+/);
+      if (columns.length < 8) continue;
+      if (!/^\d+$/.test(columns[0]) || columns[7] !== "/usr/bin/bash") continue;
+      const pgid = Number(columns[2]);
+      if (Number.isInteger(pgid)) groups.push(pgid);
+    }
+    return groups;
+  } catch {
+    return [];
+  }
+}

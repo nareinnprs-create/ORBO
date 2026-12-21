@@ -17,13 +17,13 @@ import { join } from "node:path";
  * handler had, arriving by a route no handler is on. Hanging the announcement off the close itself
  * is what covers these without anybody having to remember them.
  *
- * ASKED FOR BY NAME for the same reason as `live-screen.test.ts`: `profiles.ts` imports Playwright at
- * module scope and CI does not install this directory's dependencies.
+ * Runs by default. `profiles.ts` imports Playwright at module scope, so a machine without Playwright
+ * or its Chromium fails loudly in `beforeAll` with the install command rather than skipping:
  *
- *   bun run test:live-screen
+ *   cd agent-orbo-computer && bun install && bunx playwright install chromium
  */
 
-const asked = process.env.ORBO_LIVE_SCREEN === "1";
+import { requireChromium } from "./browser-required";
 
 let root = "";
 /*
@@ -38,14 +38,13 @@ const CAP = "ORBO_COMPUTER_MAX_BROWSERS";
 const before: Record<string, string | undefined> = {};
 
 beforeAll(async () => {
-  if (!asked) return;
+  await requireChromium();
   before[IDLE] = process.env[IDLE];
   before[CAP] = process.env[CAP];
   root = await mkdtemp(join(tmpdir(), "agent-computer-closes-"));
 });
 
 afterAll(async () => {
-  if (!asked) return;
   for (const name of [IDLE, CAP]) {
     const original = before[name];
     if (original === undefined) delete process.env[name];
@@ -54,136 +53,133 @@ afterAll(async () => {
   await rm(root, { recursive: true, force: true });
 });
 
-describe.skipIf(!asked)(
-  "a browser closed by something nobody asked for",
-  () => {
-    test("the idle sweep tells whoever was watching", async () => {
-      // The shortest timeout the sweep will act on. Zero disables it, because a timeout of nothing
-      // means the feature is off rather than that everything is idle.
-      process.env.ORBO_COMPUTER_BROWSER_IDLE_MS = "1";
-      // Its own copy, for the reason given above the hooks.
-      const { createProfiles } = (await import(
-        `../src/profiles?idle=${Date.now()}`
-      )) as typeof import("../src/profiles");
-      const told: string[] = [];
-      const profiles = createProfiles(join(root, "idle"), (botId) => {
-        told.push(botId);
-      });
+describe("a browser closed by something nobody asked for", () => {
+  test("the idle sweep tells whoever was watching", async () => {
+    // The shortest timeout the sweep will act on. Zero disables it, because a timeout of nothing
+    // means the feature is off rather than that everything is idle.
+    process.env.ORBO_COMPUTER_BROWSER_IDLE_MS = "1";
+    // Its own copy, for the reason given above the hooks.
+    const { createProfiles } = (await import(
+      `../src/profiles?idle=${Date.now()}`
+    )) as typeof import("../src/profiles");
+    const told: string[] = [];
+    const profiles = createProfiles(join(root, "idle"), (botId) => {
+      told.push(botId);
+    });
 
-      await profiles.page("swept");
-      expect(profiles.liveCount()).toBe(1);
+    await profiles.page("swept");
+    expect(profiles.liveCount()).toBe(1);
 
-      // Past the timeout, so the browser counts as idle rather than as just-used.
-      await new Promise((resolve) => setTimeout(resolve, 25));
-      await profiles.sweepIdleNow();
+    // Past the timeout, so the browser counts as idle rather than as just-used.
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    await profiles.sweepIdleNow();
 
-      expect(told).toEqual(["swept"]);
-      expect(profiles.liveCount()).toBe(0);
-      await profiles.closeAll();
-    }, 60_000);
+    expect(told).toEqual(["swept"]);
+    expect(profiles.liveCount()).toBe(0);
+    await profiles.closeAll();
+  }, 60_000);
 
-    test("a stop that lands while the browser is still starting still closes it", async () => {
-      // The window the request path fell through. `evict` only knows about browsers already running,
-      // and a launch does not land there until it finishes, so a stop arriving first answered
-      // "nothing was running" and left the browser up a moment later with the live screen still on
-      // it. Reset was worse, deleting the profile directory the finishing launch recreated.
-      process.env.ORBO_COMPUTER_BROWSER_IDLE_MS = String(30 * 60_000);
-      const { createProfiles } = (await import(
-        `../src/profiles?racing=${Date.now()}`
-      )) as typeof import("../src/profiles");
-      const told: string[] = [];
-      const profiles = createProfiles(join(root, "racing"), (botId) => {
-        told.push(botId);
-      });
+  test("a stop that lands while the browser is still starting still closes it", async () => {
+    // The window the request path fell through. `evict` only knows about browsers already running,
+    // and a launch does not land there until it finishes, so a stop arriving first answered
+    // "nothing was running" and left the browser up a moment later with the live screen still on
+    // it. Reset was worse, deleting the profile directory the finishing launch recreated.
+    process.env.ORBO_COMPUTER_BROWSER_IDLE_MS = String(30 * 60_000);
+    const { createProfiles } = (await import(
+      `../src/profiles?racing=${Date.now()}`
+    )) as typeof import("../src/profiles");
+    const told: string[] = [];
+    const profiles = createProfiles(join(root, "racing"), (botId) => {
+      told.push(botId);
+    });
 
-      // Deliberately not awaited: the stop is issued while the launch is still in flight.
-      const launching = profiles.page("racer");
-      const stopped = await profiles.stop("racer");
-      await launching.catch(() => undefined);
+    // Deliberately not awaited: the stop is issued while the launch is still in flight.
+    const launching = profiles.page("racer");
+    const stopped = await profiles.stop("racer");
+    await launching.catch(() => undefined);
 
-      expect(stopped).toBe(true);
-      expect(told).toEqual(["racer"]);
-      expect(profiles.liveCount()).toBe(0);
-      await profiles.closeAll();
-    }, 60_000);
+    expect(stopped).toBe(true);
+    expect(told).toEqual(["racer"]);
+    expect(profiles.liveCount()).toBe(0);
+    await profiles.closeAll();
+  }, 60_000);
 
-    test("a reset that lands while the browser is still starting wipes it for good", async () => {
-      // Reset had the same hole as stop and a worse consequence: it closed nothing, deleted the
-      // profile directory, and then the launch it never waited for finished and recreated the
-      // directory it had just wiped, leaving the Bot signed into everything it was meant to forget.
-      process.env.ORBO_COMPUTER_BROWSER_IDLE_MS = String(30 * 60_000);
-      const { createProfiles } = (await import(
-        `../src/profiles?resetting=${Date.now()}`
-      )) as typeof import("../src/profiles");
-      const told: string[] = [];
-      const root2 = join(root, "resetting");
-      const profiles = createProfiles(root2, (botId) => {
-        told.push(botId);
-      });
+  test("a reset that lands while the browser is still starting wipes it for good", async () => {
+    // Reset had the same hole as stop and a worse consequence: it closed nothing, deleted the
+    // profile directory, and then the launch it never waited for finished and recreated the
+    // directory it had just wiped, leaving the Bot signed into everything it was meant to forget.
+    process.env.ORBO_COMPUTER_BROWSER_IDLE_MS = String(30 * 60_000);
+    const { createProfiles } = (await import(
+      `../src/profiles?resetting=${Date.now()}`
+    )) as typeof import("../src/profiles");
+    const told: string[] = [];
+    const root2 = join(root, "resetting");
+    const profiles = createProfiles(root2, (botId) => {
+      told.push(botId);
+    });
 
-      // Not awaited: the reset is issued into the middle of the launch.
-      const launching = profiles.page("wiper");
-      await profiles.reset("wiper");
-      await launching.catch(() => undefined);
+    // Not awaited: the reset is issued into the middle of the launch.
+    const launching = profiles.page("wiper");
+    await profiles.reset("wiper");
+    await launching.catch(() => undefined);
 
-      expect(told).toEqual(["wiper"]);
-      expect(profiles.liveCount()).toBe(0);
-      // The directory stays gone rather than being recreated by the launch that finished after it.
-      await expect(stat(join(root2, "wiper"))).rejects.toThrow();
-      await profiles.closeAll();
-    }, 60_000);
+    expect(told).toEqual(["wiper"]);
+    expect(profiles.liveCount()).toBe(0);
+    // The directory stays gone rather than being recreated by the launch that finished after it.
+    await expect(stat(join(root2, "wiper"))).rejects.toThrow();
+    await profiles.closeAll();
+  }, 60_000);
 
-    test("a page asked for while a reset is closing the browser starts signed out", async () => {
-      process.env.ORBO_COMPUTER_BROWSER_IDLE_MS = String(30 * 60_000);
-      const { createProfiles } = (await import(
-        `../src/profiles?reopening=${Date.now()}`
-      )) as typeof import("../src/profiles");
-      const root3 = join(root, "reopening");
-      const profiles = createProfiles(root3, () => undefined);
-      const site = "https://example.test";
+  test("a page asked for while a reset is closing the browser starts signed out", async () => {
+    process.env.ORBO_COMPUTER_BROWSER_IDLE_MS = String(30 * 60_000);
+    const { createProfiles } = (await import(
+      `../src/profiles?reopening=${Date.now()}`
+    )) as typeof import("../src/profiles");
+    const root3 = join(root, "reopening");
+    const profiles = createProfiles(root3, () => undefined);
+    const site = "https://example.test";
 
-      const first = await profiles.page("keeper");
-      await first.context().addCookies([
-        {
-          name: "session",
-          value: "signed-in",
-          url: site,
-          expires: Math.floor(Date.now() / 1000) + 86_400,
-        },
-      ]);
-      await profiles.stop("keeper");
-      const reopened = await profiles.page("keeper");
-      expect(await reopened.context().cookies(site)).toHaveLength(1);
+    const first = await profiles.page("keeper");
+    await first.context().addCookies([
+      {
+        name: "session",
+        value: "signed-in",
+        url: site,
+        expires: Math.floor(Date.now() / 1000) + 86_400,
+      },
+    ]);
+    await profiles.stop("keeper");
+    const reopened = await profiles.page("keeper");
+    expect(await reopened.context().cookies(site)).toHaveLength(1);
 
-      const resetting = profiles.reset("keeper");
-      await new Promise((resolve) => setTimeout(resolve, 100));
-      const during = await profiles.page("keeper");
-      // Read at once, as an action would, since Chromium loads cookies on first use.
-      await during.context().cookies(site);
-      await resetting;
+    const resetting = profiles.reset("keeper");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const during = await profiles.page("keeper");
+    // Read at once, as an action would, since Chromium loads cookies on first use.
+    await during.context().cookies(site);
+    await resetting;
 
-      expect(await during.context().cookies(site)).toEqual([]);
-      await profiles.closeAll();
-    }, 60_000);
+    expect(await during.context().cookies(site)).toEqual([]);
+    await profiles.closeAll();
+  }, 60_000);
 
-    test("the cap tells the Bot whose browser it closed", async () => {
-      // One browser allowed, so the second Bot's launch is what closes the first Bot's browser. The
-      // person watching the first one never asked for anything and is owed the message just the same.
-      process.env.ORBO_COMPUTER_BROWSER_IDLE_MS = String(30 * 60_000);
-      process.env.ORBO_COMPUTER_MAX_BROWSERS = "1";
-      const { createProfiles } = (await import(
-        `../src/profiles?cap=${Date.now()}`
-      )) as typeof import("../src/profiles");
-      const told: string[] = [];
-      const profiles = createProfiles(join(root, "cap"), (botId) => {
-        told.push(botId);
-      });
+  test("the cap tells the Bot whose browser it closed", async () => {
+    // One browser allowed, so the second Bot's launch is what closes the first Bot's browser. The
+    // person watching the first one never asked for anything and is owed the message just the same.
+    process.env.ORBO_COMPUTER_BROWSER_IDLE_MS = String(30 * 60_000);
+    process.env.ORBO_COMPUTER_MAX_BROWSERS = "1";
+    const { createProfiles } = (await import(
+      `../src/profiles?cap=${Date.now()}`
+    )) as typeof import("../src/profiles");
+    const told: string[] = [];
+    const profiles = createProfiles(join(root, "cap"), (botId) => {
+      told.push(botId);
+    });
 
-      await profiles.page("first");
-      await profiles.page("second");
+    await profiles.page("first");
+    await profiles.page("second");
 
-      expect(told).toEqual(["first"]);
-      await profiles.closeAll();
-    }, 60_000);
-  },
-);
+    expect(told).toEqual(["first"]);
+    await profiles.closeAll();
+  }, 60_000);
+});

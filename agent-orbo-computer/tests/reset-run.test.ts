@@ -17,14 +17,12 @@ import { join } from "node:path";
  * never asked for a page. The profiles root and the workspace are pointed somewhere disposable
  * before the import, because the module reads both at load.
  *
- * ASKED FOR BY NAME, for the reason live-screen.test.ts gives at length: `index.ts` imports
- * Playwright at module scope, `playwright` is declared only in this directory's own `package.json`,
- * and CI installs the root workspaces plus the two Bots and never this one. Ungated, the import
- * throws in `beforeAll` there rather than skipping. This file runs under `bun run test:live-screen`,
- * the lane that has the dependency.
+ * Runs by default like every other test here. `index.ts` imports Playwright at module scope, so a
+ * machine without Playwright fails loudly in `beforeAll` with the install command rather than
+ * skipping.
  */
 
-const asked = process.env.ORBO_LIVE_SCREEN === "1";
+import { requireChromium } from "./browser-required";
 
 const TOKEN = "test-computer-token";
 
@@ -68,7 +66,7 @@ async function run(botId: string): Promise<string | undefined> {
 }
 
 beforeAll(async () => {
-  if (!asked) return;
+  await requireChromium();
   root = await mkdtemp(join(tmpdir(), "agent-computer-reset-"));
   for (const name of SET) before[name] = process.env[name];
   process.env.ORBO_COMPUTER_TOKEN = TOKEN;
@@ -90,7 +88,6 @@ beforeAll(async () => {
 }, 60_000);
 
 afterAll(async () => {
-  if (!asked) return;
   for (const name of SET) {
     const original = before[name];
     if (original === undefined) delete process.env[name];
@@ -99,7 +96,7 @@ afterAll(async () => {
   await rm(root, { recursive: true, force: true });
 }, 30_000);
 
-describe.skipIf(!asked)("the run this computer reports", () => {
+describe("the run this computer reports", () => {
   test("is there before anything has started a browser", async () => {
     expect(await run("bot-1")).toBeTruthy();
   });

@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import {
   Composio,
   ComposioError,
@@ -8,6 +8,7 @@ import {
 import { effectOf, vendorSentence } from "../src/plugins/composio";
 import { createComposioClient } from "../src/plugins/composio-adapter";
 import { mintDeploymentVendorUserId } from "../src/plugins/shared-accounts";
+import { startMockComposio } from "./support/composio-mock";
 
 /**
  * One real call to Composio, so the shapes this transport is written against are the shapes it gets.
@@ -24,16 +25,19 @@ import { mintDeploymentVendorUserId } from "../src/plugins/shared-accounts";
  * has. Every call below is typed by `@composio/core` itself. Where a value has to be narrowed, it is
  * narrowed by a runtime check that says what was missing, not by a cast that asserts it was there.
  *
- * SKIPPED WITHOUT A KEY, so CI and a contributor with no Composio account are unaffected. Run it
- * deliberately: `ORBO_LIVE_COMPOSIO=1 COMPOSIO_API_KEY=... bun test tests/composio-live.test.ts`.
+ * RUNS AGAINST A LOOPBACK MOCK BY DEFAULT, and against the real API when asked to:
+ * `ORBO_LIVE_COMPOSIO=1 COMPOSIO_API_KEY=... bun test tests/composio-live.test.ts`. The mock
+ * (`./support/composio-mock`) answers the same endpoints with the vendor's shapes, reached through
+ * `COMPOSIO_BASE_URL`, so the SDK/transport path runs on every checkout with no key and no skip.
  *
  * IT READS AND IT FAILS ON PURPOSE. Every action it calls is a read; the user id it calls for is one
  * nobody has connected, and the one action it calls that is allowed to reach a third party is a
  * no-auth public lookup of a record that does not exist. So the calls cannot touch anybody's data —
  * the failure is the assertion.
  */
-const key = process.env.COMPOSIO_API_KEY?.trim();
-const live = process.env.ORBO_LIVE_COMPOSIO === "1" && Boolean(key);
+const realKey = process.env.COMPOSIO_API_KEY?.trim();
+const live = process.env.ORBO_LIVE_COMPOSIO === "1" && Boolean(realKey);
+const key = live ? realKey : "mock-composio-key";
 
 /** A user id nobody has connected, so no call below can reach an account that belongs to somebody. */
 const NOBODY = "orbo-live-test-nobody";
@@ -49,9 +53,24 @@ const NOBODY = "orbo-live-test-nobody";
 const NO_AUTH_ACTION = "HACKERNEWS_GET_USER";
 const NO_SUCH_RECORD = "orbo-live-test-no-such-hacker-news-user";
 
-describe.skipIf(!live)("Composio, for real", () => {
-  // Constructed inside each test rather than here, because Bun evaluates the body of a skipped
-  // describe: the constructor throws without a key, which would make this file fail rather than skip.
+describe("Composio, for real", () => {
+  // Against the mock unless a real key was asked for: the SDK reads COMPOSIO_BASE_URL when each
+  // client is constructed, so setting it here routes every client below to the loopback server.
+  const mock = live ? null : startMockComposio();
+  const previousBaseUrl = process.env.COMPOSIO_BASE_URL;
+  beforeAll(() => {
+    if (mock) process.env.COMPOSIO_BASE_URL = mock.url;
+  });
+  afterAll(async () => {
+    if (mock) {
+      if (previousBaseUrl === undefined) delete process.env.COMPOSIO_BASE_URL;
+      else process.env.COMPOSIO_BASE_URL = previousBaseUrl;
+      await mock.stop();
+    }
+  });
+
+  // Constructed inside each test rather than at describe level: the constructor reads the
+  // environment at call time, and the mock's base URL is set in beforeAll.
   const client = () =>
     new Composio({
       apiKey: key,

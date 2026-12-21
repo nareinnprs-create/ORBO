@@ -58,8 +58,16 @@ const processesScript = resolve("scripts/processes.sh");
 const bash = hostTool("bash") ?? "";
 const realTr = hostTool("tr") ?? "";
 
-/** Without both, the script cannot run at all here, and a hang is not a result. */
-const runnable = Boolean(bash && realTr);
+/**
+ * Without both, the script cannot run at all here, and a hang is not a result. Fail loudly rather
+ * than skip: a host without Git Bash (the only place `bash` and `tr` both come from on Windows)
+ * has not checked `processes.sh`, and a skip would report that as green.
+ */
+if (!bash || !realTr) {
+  throw new Error(
+    "scripts/processes.sh tests need bash and tr. On Windows install Git for Windows (it ships Git Bash); on POSIX install the shell utilities.",
+  );
+}
 
 let directory: string;
 let bin: string;
@@ -110,77 +118,69 @@ async function run(expression: string, os = "Windows_NT") {
   return { exitCode, stdout, calls };
 }
 
-describe.skipIf(!runnable)(
-  "processes.sh on Windows without lsof, pgrep or pkill",
-  () => {
-    test("holder names the listener, with the port in the environment and no CR", async () => {
-      const result = await run('printf "[%s]" "$(holder 3001)"');
+describe("processes.sh on Windows without lsof, pgrep or pkill", () => {
+  test("holder names the listener, with the port in the environment and no CR", async () => {
+    const result = await run('printf "[%s]" "$(holder 3001)"');
 
-      expect(result.stdout).toBe("[bun (127.0.0.1:3001)]");
-      expect(result.calls).toContain("|port=3001|");
-      expect(result.calls).not.toContain("argv=3001");
-    });
+    expect(result.stdout).toBe("[bun (127.0.0.1:3001)]");
+    expect(result.calls).toContain("|port=3001|");
+    expect(result.calls).not.toContain("argv=3001");
+  });
 
-    test("port_pids and kill_pids hand Windows ids to PowerShell", async () => {
-      const result = await run(
-        'kill_pids -9 $(port_pids 3001); echo "exit=$?"',
+  test("port_pids and kill_pids hand Windows ids to PowerShell", async () => {
+    const result = await run('kill_pids -9 $(port_pids 3001); echo "exit=$?"');
+
+    expect(result.stdout).toBe("exit=0\n");
+    expect(result.calls).toContain("|pids=-9 4242");
+  });
+
+  test("running finds the worker without its pattern on PowerShell's command line", async () => {
+    const result = await run(
+      'running "bun worker/src/index.ts" && echo yes || echo no',
+    );
+
+    expect(result.stdout).toBe("yes\n");
+    expect(result.calls).toContain("|pattern=bun worker/src/index.ts|stop=|");
+    expect(result.calls.split("|port=")[0]).not.toContain(
+      "worker/src/index.ts",
+    );
+  });
+
+  test("stop_matching asks PowerShell to stop what matches", async () => {
+    const result = await run(
+      'stop_matching "bun --env-file=../.env src/production-entry.ts"; echo "exit=$?"',
+    );
+
+    expect(result.stdout).toBe("exit=0\n");
+    expect(result.calls).toContain(
+      "|pattern=bun --env-file=../.env src/production-entry.ts|stop=stop|",
+    );
+  });
+});
+
+describe("processes.sh where the POSIX tools are the answer", () => {
+  test("a Windows host that has lsof, pgrep and pkill uses them, not PowerShell", async () => {
+    for (const tool of ["lsof", "pgrep", "pkill"]) {
+      await writeExecutable(
+        join(bin, tool),
+        `#!/bin/sh\nprintf '%s %s\\n' "${tool}" "$*" >> "$CALLS"\n`,
       );
+    }
 
-      expect(result.stdout).toBe("exit=0\n");
-      expect(result.calls).toContain("|pids=-9 4242");
-    });
+    const result = await run(
+      'holder 3001; running "bun worker/src/index.ts"; stop_matching "bun worker/src/index.ts"',
+    );
 
-    test("running finds the worker without its pattern on PowerShell's command line", async () => {
-      const result = await run(
-        'running "bun worker/src/index.ts" && echo yes || echo no',
-      );
+    expect(result.calls).not.toContain("argv=");
+    expect(result.calls).toContain("lsof -nP -iTCP:3001 -sTCP:LISTEN -Fcn");
+    expect(result.calls).toContain("pgrep -f bun worker/src/index.ts");
+    expect(result.calls).toContain("pkill -f bun worker/src/index.ts");
+  });
 
-      expect(result.stdout).toBe("yes\n");
-      expect(result.calls).toContain("|pattern=bun worker/src/index.ts|stop=|");
-      expect(result.calls.split("|port=")[0]).not.toContain(
-        "worker/src/index.ts",
-      );
-    });
+  test("off Windows, a missing lsof is still an empty answer, as before", async () => {
+    const result = await run('printf "[%s]" "$(holder 3001)"', "");
 
-    test("stop_matching asks PowerShell to stop what matches", async () => {
-      const result = await run(
-        'stop_matching "bun --env-file=../.env src/production-entry.ts"; echo "exit=$?"',
-      );
-
-      expect(result.stdout).toBe("exit=0\n");
-      expect(result.calls).toContain(
-        "|pattern=bun --env-file=../.env src/production-entry.ts|stop=stop|",
-      );
-    });
-  },
-);
-
-describe.skipIf(!runnable)(
-  "processes.sh where the POSIX tools are the answer",
-  () => {
-    test("a Windows host that has lsof, pgrep and pkill uses them, not PowerShell", async () => {
-      for (const tool of ["lsof", "pgrep", "pkill"]) {
-        await writeExecutable(
-          join(bin, tool),
-          `#!/bin/sh\nprintf '%s %s\\n' "${tool}" "$*" >> "$CALLS"\n`,
-        );
-      }
-
-      const result = await run(
-        'holder 3001; running "bun worker/src/index.ts"; stop_matching "bun worker/src/index.ts"',
-      );
-
-      expect(result.calls).not.toContain("argv=");
-      expect(result.calls).toContain("lsof -nP -iTCP:3001 -sTCP:LISTEN -Fcn");
-      expect(result.calls).toContain("pgrep -f bun worker/src/index.ts");
-      expect(result.calls).toContain("pkill -f bun worker/src/index.ts");
-    });
-
-    test("off Windows, a missing lsof is still an empty answer, as before", async () => {
-      const result = await run('printf "[%s]" "$(holder 3001)"', "");
-
-      expect(result.stdout).toBe("[]");
-      expect(result.calls).toBe("");
-    });
-  },
-);
+    expect(result.stdout).toBe("[]");
+    expect(result.calls).toBe("");
+  });
+});

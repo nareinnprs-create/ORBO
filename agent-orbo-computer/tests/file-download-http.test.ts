@@ -10,9 +10,10 @@ import {
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { downloadHeaders } from "../../shared/file-download";
 import { DEFAULT_WORKSPACE_LIMITS } from "../src/workspace";
+import { requireChromium } from "./browser-required";
 
-const asked = process.env.ORBO_FILE_DOWNLOAD_HTTP === "1";
 const TOKEN = "file-download-http-test-token";
 const BOT = "file-download-http";
 
@@ -47,7 +48,7 @@ function api(path: string, authenticated = true) {
 }
 
 beforeAll(async () => {
-  if (!asked) return;
+  await requireChromium();
   root = await mkdtemp(join(tmpdir(), "file-download-http-"));
   const workspace = join(root, "workspace");
   await mkdir(join(workspace, "folder"), { recursive: true });
@@ -81,13 +82,12 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-  if (!asked) return;
   child?.kill();
   if (child) await child.exited;
   await rm(root, { recursive: true, force: true });
 });
 
-describe.skipIf(!asked)("the computer file download endpoint", () => {
+describe("the computer file download endpoint", () => {
   test("streams binary bytes and safe attachment headers", async () => {
     const payload = Buffer.alloc(70_000);
     for (let index = 0; index < payload.length; index += 1) {
@@ -130,12 +130,20 @@ describe.skipIf(!asked)("the computer file download endpoint", () => {
     expect(response.status).toBe(expected);
   });
 
-  test("refuses a symlink escape with 403", async () => {
-    const outside = join(root, "outside.txt");
-    await writeFile(outside, "private");
-    await symlink(outside, join(root, "workspace", "leak.bin"));
+  test("refuses a link that escapes the workspace with 403", async () => {
+    // A directory junction works on NTFS without the symlink privilege, and POSIX gets a real
+    // symlink: either way the link is real and sits inside the workspace, and the file behind it is
+    // outside. Downloading through it must be refused.
+    const outside = join(root, "outside");
+    await mkdir(outside, { recursive: true });
+    await writeFile(join(outside, "private.txt"), "private");
+    await symlink(
+      outside,
+      join(root, "workspace", "leak"),
+      process.platform === "win32" ? "junction" : "dir",
+    );
 
-    const response = await api("/files/download?path=leak.bin");
+    const response = await api("/files/download?path=leak/private.txt");
     expect(response.status).toBe(403);
   });
 
@@ -148,17 +156,30 @@ describe.skipIf(!asked)("the computer file download endpoint", () => {
     expect(response.status).toBe(413);
   });
 
-  test("neutralises CRLF in the filename header", async () => {
-    await writeFile(
-      join(root, "workspace", "evil\r\nX-Injected: yes.txt"),
-      "safe",
-    );
-    const response = await api(
-      `/files/download?path=${encodeURIComponent("evil\r\nX-Injected: yes.txt")}`,
-    );
-
-    expect(response.status).toBe(200);
-    expect(response.headers.get("content-disposition")).not.toMatch(/[\r\n]/);
-    expect(response.headers.get("x-injected")).toBeNull();
+  test("neutralises CRLF in the filename header", () => {
+    // NTFS refuses `\r` and `\n` in a file name, so no such file can be created on Windows and the
+    // end-to-end request cannot be made there. The header encoding is the thing under test and is a
+    // pure function shared with the server, so assert it directly on every platform.
+    const headers = downloadHeaders("evil\r\nX-Injected: yes.txt", 4);
+    const disposition = headers["Content-Disposition"]!;
+    expect(disposition).not.toMatch(/[\r\n]/);
+    expect(disposition).toContain('filename="evil__X-Injected: yes.txt"');
+    expect(
+      Object.keys(headers).map((name) => name.toLowerCase()),
+    ).not.toContain("x-injected");
+    if (process.platform !== "win32") {
+      // On POSIX the file exists under the literal name, so the response path is exercised too.
+      const name = "evil\r\nX-Injected: yes.txt";
+      return writeFile(join(root, "workspace", name), "safe")
+        .then(() => api(`/files/download?path=${encodeURIComponent(name)}`))
+        .then((response) => {
+          expect(response.status).toBe(200);
+          expect(response.headers.get("content-disposition")).not.toMatch(
+            /[\r\n]/,
+          );
+          expect(response.headers.get("x-injected")).toBeNull();
+        });
+    }
+    return Promise.resolve();
   });
 });

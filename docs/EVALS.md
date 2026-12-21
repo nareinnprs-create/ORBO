@@ -96,13 +96,19 @@ answers on the same five axes and reports the mean. Live Grok capture is a gap.
   `POSTGRES_PASSWORD=orbo`; job env `DATABASE_URL` and `TEST_DATABASE_URL` point at it.
 - Bun pinned to `1.3.14` (`packageManager` is `bun@1.3.14`; this Windows machine has 1.4.4).
 - `bun install --frozen-lockfile` at the root and in `agent-orbo-bot`, `agent-orbo-langgraph`,
-  `agent-orbo-mastra`, `desktop` (all five now frozen; mastra was `bun install` and was fixed).
+  `agent-orbo-mastra`, `desktop`, `agent-orbo-computer` (all frozen; mastra was `bun install` and
+  was fixed).
+- Playwright's Chromium in `agent-orbo-computer` (`bunx playwright install --with-deps chromium` on
+  Linux, `bunx playwright install chromium` on macOS/Windows). The 12 real-browser suites in
+  `agent-orbo-computer/tests` run by default with no env flags; without Playwright/Chromium they
+  fail loudly with the install command.
 - `bunx drizzle-kit migrate --config=drizzle.config.ts` in `server/`.
 - `python -m pip install --requirement agent-orbo-langgraph-agui/requirements.txt` for the compose
   contract tests.
 - `bun run test:ci` — full `bun test` with the 400-test floor, per-directory file floors and the
   coverage tripwire (gateway ≥95% governance lines, `server/src/computer/client.ts` ≥80%,
-  `app/src/lib/client.ts` ≥70%).
+  `app/src/lib/client.ts` ≥70%). On Linux it runs under `xvfb-run -a` so the headed Chromium test
+  has a display; macOS and Windows use the runner's desktop session.
 - `bun scripts/eval/run.ts --fail-below 1` (added for G48).
 - `verify` requires every job to be `success` or `skipped`.
 
@@ -117,9 +123,10 @@ bun install --frozen-lockfile
 (cd agent-orbo-langgraph && bun install --frozen-lockfile)
 (cd agent-orbo-mastra && bun install --frozen-lockfile)
 (cd desktop && bun install --frozen-lockfile)
+(cd agent-orbo-computer && bun install --frozen-lockfile && bunx playwright install --with-deps chromium)
 (cd server && bunx drizzle-kit migrate --config=drizzle.config.ts)
 python -m pip install --requirement agent-orbo-langgraph-agui/requirements.txt
-bun run test:ci
+xvfb-run -a bun run test:ci   # Linux; macOS/Windows: bun run test:ci
 bun scripts/eval/run.ts --fail-below 1
 ```
 
@@ -170,6 +177,8 @@ Remaining Linux-only classes to confirm green on Linux CI:
 
 - `agent-orbo-mastra` install is now `bun install --frozen-lockfile` (it has `bun.lock`; previously
   unfrozen, which could silently rewrite the lockfile).
+- The `test` matrix installs `agent-orbo-computer` deps + Chromium and runs `test:ci` under
+  `xvfb-run -a` on Linux; `computer-browser` runs all 12 browser suites under `xvfb-run -a`.
 - Added `bun scripts/eval/run.ts --fail-below 1` to the `test` job.
 - Verified `ci.yml` already has: pgvector service, `DATABASE_URL`/`TEST_DATABASE_URL`, frozen
   lockfile at root and all four sub-packages, migrations, LangGraph AG-UI requirements, full

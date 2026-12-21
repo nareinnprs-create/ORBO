@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { existsSync } from "node:fs";
 import {
   chmod,
   mkdir,
@@ -13,6 +14,55 @@ import { join } from "node:path";
 async function writeExecutable(path: string, contents: string) {
   await writeFile(path, contents);
   await chmod(path, 0o755);
+}
+
+/**
+ * The bash that can run `start.sh` on this host.
+ *
+ * POSIX platforms have bash on PATH. On Windows, PATH's `bash` is the inbox WSL stub, which starts
+ * a distribution rather than a script; Git for Windows ships the real bash at a known location,
+ * so that is asked for first. There is no silent skip when neither exists: the run fails with a
+ * sentence naming the missing shell.
+ */
+function hostBash(): string {
+  if (process.platform !== "win32") return "bash";
+  const roots = [
+    process.env.ProgramFiles,
+    process.env["ProgramFiles(x86)"],
+    process.env.LOCALAPPDATA && join(process.env.LOCALAPPDATA, "Programs"),
+  ].filter((root): root is string => Boolean(root));
+  for (const root of roots) {
+    for (const candidate of [
+      join(root, "Git", "bin", "bash.exe"),
+      join(root, "Git", "usr", "bin", "bash.exe"),
+    ]) {
+      if (existsSync(candidate)) return candidate;
+    }
+  }
+  const onPath = Bun.which("bash");
+  const inbox = process.env.SystemRoot
+    ? join(process.env.SystemRoot, "system32", "bash.exe").toLowerCase()
+    : "";
+  if (onPath && onPath.toLowerCase() !== inbox) return onPath;
+  throw new Error(
+    "These tests run scripts/start.sh under bash. Install Git for Windows (it ships Git Bash) or add bash to PATH.",
+  );
+}
+
+const bash = hostBash();
+
+/**
+ * A Windows path in the `/c/...` form MSYS bash uses, so PATH entries and log files reach Git Bash
+ * intact. POSIX paths pass through unchanged.
+ */
+function posixPath(path: string): string {
+  if (process.platform !== "win32") return path;
+  return path
+    .replace(
+      /^([A-Za-z]):[\\/]/,
+      (_, drive: string) => `/${drive.toLowerCase()}/`,
+    )
+    .replace(/\\/g, "/");
 }
 
 /**
@@ -158,14 +208,38 @@ exit 0
 
   try {
     const child = Bun.spawn({
-      cmd: [shell, "scripts/start.sh"],
+      // On Windows, Git Bash reorders PATH at startup (its own /usr/bin first), which would shadow
+      // the fakes with the real curl/sleep. Starting bash with a plain PATH and prepending the fake
+      // bin from inside the shell keeps the fakes first; the child `bash`/`sh` inherits that order.
+      // POSIX runs `start.sh` directly under the named shell, as before.
+      cmd:
+        process.platform === "win32"
+          ? [
+              bash,
+              "-c",
+              'export PATH="$1:$PATH"; shift; exec "$@"',
+              "orbo",
+              posixPath(fakeBin),
+              shell,
+              "scripts/start.sh",
+            ]
+          : [shell, "scripts/start.sh"],
       cwd: directory,
       env: {
-        PATH: `${fakeBin}:${process.env.PATH ?? ""}`,
+        PATH:
+          process.platform === "win32"
+            ? `${posixPath(fakeBin)}:${posixPath(process.env.PATH ?? "")}`
+            : `${fakeBin}:${process.env.PATH ?? ""}`,
+        ...(process.platform === "win32"
+          ? {
+              HOME: process.env.USERPROFILE ?? process.env.HOME ?? "",
+              SystemRoot: process.env.SystemRoot ?? "",
+            }
+          : {}),
         REAL_BUN: process.execPath,
-        PKILL_LOG: logPath,
-        DOCKER_LOG: dockerLogPath,
-        CURL_LOG: curlLogPath,
+        PKILL_LOG: posixPath(logPath),
+        DOCKER_LOG: posixPath(dockerLogPath),
+        CURL_LOG: posixPath(curlLogPath),
         ...processEnvironment,
       },
       stdout: "pipe",
@@ -191,14 +265,10 @@ exit 0
   }
 }
 
-// scripts/start.sh is a POSIX bash script; running it needs bash on PATH, which GitHub's Windows
-// runners do not carry (the inbox bash.exe is a WSL stub). POSIX platforms run the whole file.
-const posixOnly =
-  process.platform === "win32"
-    ? "POSIX bash script: start.sh needs bash, absent on Windows CI runners"
-    : false;
+/** One start.sh run boots bash, fakes and a real `bun run -` health check; 5s is too tight. */
+const RUN_TIMEOUT_MS = 60_000;
 
-describe.skipIf(posixOnly)("start.sh server restart guard", () => {
+describe("start.sh server restart guard", () => {
   test.each([401, 404] as const)(
     "stops both current and legacy server launch patterns after handoff probe %s",
     async (status) => {
@@ -215,10 +285,11 @@ describe.skipIf(posixOnly)("start.sh server restart guard", () => {
       );
       expect(result.pkillLog).toContain("bun --env-file=../.env src/index.ts");
     },
+    RUN_TIMEOUT_MS,
   );
 });
 
-describe.skipIf(posixOnly)("start.sh runtime health", () => {
+describe("start.sh runtime health", () => {
   /**
    * THE LICENCE IS CHECKED WITHOUT PYTHON.
    *
@@ -227,20 +298,24 @@ describe.skipIf(posixOnly)("start.sh runtime health", () => {
    * worker already up and the app never started. The fake `python3` beside this file's other fakes
    * is that alias; the line below is only printed if the check ran, in Bun, and passed.
    */
-  test("checks the licence and names the Bots without python3", async () => {
-    const result = await runStartWithStaleServerProbe(401);
+  test(
+    "checks the licence and names the Bots without python3",
+    async () => {
+      const result = await runStartWithStaleServerProbe(401);
 
-    expect({ exitCode: result.exitCode, stderr: result.stderr }).toEqual({
-      exitCode: 0,
-      stderr: "",
-    });
-    expect(result.stdout).toContain(
-      "licence valid · mode test · Bots: analyst",
-    );
-  });
+      expect({ exitCode: result.exitCode, stderr: result.stderr }).toEqual({
+        exitCode: 0,
+        stderr: "",
+      });
+      expect(result.stdout).toContain(
+        "licence valid · mode test · Bots: analyst",
+      );
+    },
+    RUN_TIMEOUT_MS,
+  );
 });
 
-describe.skipIf(posixOnly)("start.sh under the wrong shell", () => {
+describe("start.sh under the wrong shell", () => {
   /**
    * THE WRONG INVOCATION SAYS SO, AND SAYING NOTHING IS THE DEFECT.
    *
@@ -256,18 +331,22 @@ describe.skipIf(posixOnly)("start.sh under the wrong shell", () => {
    * THE SENTENCE NAMES THE FIX AND NOT ONLY THE FAULT, because "wrong shell" is not actionable to
    * somebody who typed the only invocation they knew.
    */
-  test("sh refuses with a sentence naming bash, rather than exiting in silence", async () => {
-    const result = await runStartWithStaleServerProbe(401, { shell: "sh" });
+  test(
+    "sh refuses with a sentence naming bash, rather than exiting in silence",
+    async () => {
+      const result = await runStartWithStaleServerProbe(401, { shell: "sh" });
 
-    expect(result.exitCode).not.toBe(0);
-    expect(result.stderr).toMatch(/bash/);
-    expect(result.stderr).toMatch(/bash scripts\/start\.sh/);
-    // On stderr rather than stdout, so it survives a caller that is reading the progress output.
-    expect(result.stdout).toBe("");
-  });
+      expect(result.exitCode).not.toBe(0);
+      expect(result.stderr).toMatch(/bash/);
+      expect(result.stderr).toMatch(/bash scripts\/start\.sh/);
+      // On stderr rather than stdout, so it survives a caller that is reading the progress output.
+      expect(result.stdout).toBe("");
+    },
+    RUN_TIMEOUT_MS,
+  );
 });
 
-describe.skipIf(posixOnly)("start.sh settings with no line in .env", () => {
+describe("start.sh settings with no line in .env", () => {
   /**
    * A KEY THIS SCRIPT HAS A DEFAULT FOR IS ALLOWED TO BE ABSENT, WHICH IS WHAT THE DEFAULT IS FOR.
    *
@@ -297,20 +376,27 @@ describe.skipIf(posixOnly)("start.sh settings with no line in .env", () => {
    * probe for `http://localhost:3010/` and nothing else, so a fallback that produced any other port
    * fails the run instead of quietly reporting a different number.
    */
-  test("a .env with no APP_PORT still starts, on the default port", async () => {
-    const result = await runStartWithStaleServerProbe(401, {
-      omitFromEnv: ["APP_PORT"],
-    });
+  test(
+    "a .env with no APP_PORT still starts, on the default port",
+    async () => {
+      const result = await runStartWithStaleServerProbe(401, {
+        omitFromEnv: ["APP_PORT"],
+      });
 
-    expect({ exitCode: result.exitCode, stderr: result.stderr }).toMatchObject({
-      exitCode: 0,
-      stderr: "",
-    });
-    expect(result.stdout).toContain("http://localhost:3010");
-  });
+      expect({
+        exitCode: result.exitCode,
+        stderr: result.stderr,
+      }).toMatchObject({
+        exitCode: 0,
+        stderr: "",
+      });
+      expect(result.stdout).toContain("http://localhost:3010");
+    },
+    RUN_TIMEOUT_MS,
+  );
 });
 
-describe.skipIf(posixOnly)("start.sh one computer each", () => {
+describe("start.sh one computer each", () => {
   /**
    * `ORBO_ONE_COMPUTER_EACH=false` IN `.env` TURNS THE SUPERVISOR OFF, AS THE DOCS SAY.
    *
@@ -326,44 +412,56 @@ describe.skipIf(posixOnly)("start.sh one computer each", () => {
    * -d --build" stopped matching anything the faked docker logged — the runs themselves still
    * exited 0, so the only thing that went red was every test asserting a service list.
    */
-  test("false in .env starts no supervisor", async () => {
-    const result = await runStartWithStaleServerProbe(401, {
-      settings: { ORBO_ONE_COMPUTER_EACH: "false" },
-    });
+  test(
+    "false in .env starts no supervisor",
+    async () => {
+      const result = await runStartWithStaleServerProbe(401, {
+        settings: { ORBO_ONE_COMPUTER_EACH: "false" },
+      });
 
-    expect({ exitCode: result.exitCode, stderr: result.stderr }).toEqual({
-      exitCode: 0,
-      stderr: "",
-    });
-    expect(result.dockerLog).toContain(
-      "compose -f deploy/compose/docker-compose.yml up -d --build postgres orbo-computer orbo-bot orbo-langgraph",
-    );
-    expect(result.dockerLog).not.toContain("supervisor");
-  });
+      expect({ exitCode: result.exitCode, stderr: result.stderr }).toEqual({
+        exitCode: 0,
+        stderr: "",
+      });
+      expect(result.dockerLog).toContain(
+        "compose -f deploy/compose/docker-compose.yml up -d --build postgres orbo-computer orbo-browser orbo-bot orbo-langgraph",
+      );
+      expect(result.dockerLog).not.toContain("supervisor");
+    },
+    RUN_TIMEOUT_MS,
+  );
 
-  test("false in the process environment starts no supervisor either", async () => {
-    const result = await runStartWithStaleServerProbe(401, {
-      settings: { ORBO_ONE_COMPUTER_EACH: "true" },
-      processEnvironment: { ORBO_ONE_COMPUTER_EACH: "false" },
-    });
-
-    expect(result.exitCode).toBe(0);
-    expect(result.dockerLog).not.toContain("supervisor");
-  });
-
-  test("true, or absent, still starts it", async () => {
-    for (const omitFromEnv of [[], ["ORBO_ONE_COMPUTER_EACH"]] as const) {
-      const result = await runStartWithStaleServerProbe(401, { omitFromEnv });
+  test(
+    "false in the process environment starts no supervisor either",
+    async () => {
+      const result = await runStartWithStaleServerProbe(401, {
+        settings: { ORBO_ONE_COMPUTER_EACH: "true" },
+        processEnvironment: { ORBO_ONE_COMPUTER_EACH: "false" },
+      });
 
       expect(result.exitCode).toBe(0);
-      expect(result.dockerLog).toContain(
-        "compose -f deploy/compose/docker-compose.yml up -d --build postgres supervisor orbo-computer orbo-bot orbo-langgraph",
-      );
-    }
-  });
+      expect(result.dockerLog).not.toContain("supervisor");
+    },
+    RUN_TIMEOUT_MS,
+  );
+
+  test(
+    "true, or absent, still starts it",
+    async () => {
+      for (const omitFromEnv of [[], ["ORBO_ONE_COMPUTER_EACH"]] as const) {
+        const result = await runStartWithStaleServerProbe(401, { omitFromEnv });
+
+        expect(result.exitCode).toBe(0);
+        expect(result.dockerLog).toContain(
+          "compose -f deploy/compose/docker-compose.yml up -d --build postgres supervisor orbo-computer orbo-browser orbo-bot orbo-langgraph",
+        );
+      }
+    },
+    RUN_TIMEOUT_MS,
+  );
 });
 
-describe.skipIf(posixOnly)("start.sh selected provider services", () => {
+describe("start.sh selected provider services", () => {
   test.each([".env", "process environment"])(
     "an Anthropic-only %s selection starts the managed Bot without the OpenAI-only sample",
     async (source) => {
@@ -381,7 +479,7 @@ describe.skipIf(posixOnly)("start.sh selected provider services", () => {
         stderr: "",
       });
       expect(result.dockerLog).toContain(
-        "compose -f deploy/compose/docker-compose.yml up -d --build postgres supervisor orbo-computer orbo-langgraph",
+        "compose -f deploy/compose/docker-compose.yml up -d --build postgres supervisor orbo-computer orbo-browser orbo-langgraph",
       );
       expect(result.dockerLog).not.toContain("orbo-bot");
       expect(result.dockerLog).toContain(
@@ -398,31 +496,40 @@ describe.skipIf(posixOnly)("start.sh selected provider services", () => {
       );
       expect(result.stdout).toContain("Ready. http://localhost:3010");
     },
+    RUN_TIMEOUT_MS,
   );
 
-  test("the default OpenAI startup still starts and checks the legacy sample", async () => {
-    const result = await runStartWithStaleServerProbe(401);
-    expect(result.exitCode).toBe(0);
-    expect(result.dockerLog).toContain(
-      "compose -f deploy/compose/docker-compose.yml up -d --build postgres supervisor orbo-computer orbo-bot orbo-langgraph",
-    );
-    expect(result.curlLog).toContain("http://localhost:4200/health");
-    expect(result.stdout).toContain("orbo-bot ready");
-    expect(result.stdout).not.toContain("orbo-bot: skipped");
-  });
+  test(
+    "the default OpenAI startup still starts and checks the legacy sample",
+    async () => {
+      const result = await runStartWithStaleServerProbe(401);
+      expect(result.exitCode).toBe(0);
+      expect(result.dockerLog).toContain(
+        "compose -f deploy/compose/docker-compose.yml up -d --build postgres supervisor orbo-computer orbo-browser orbo-bot orbo-langgraph",
+      );
+      expect(result.curlLog).toContain("http://localhost:4200/health");
+      expect(result.stdout).toContain("orbo-bot ready");
+      expect(result.stdout).not.toContain("orbo-bot: skipped");
+    },
+    RUN_TIMEOUT_MS,
+  );
 
-  test("Anthropic startup still fails if its managed LangGraph Bot is unavailable", async () => {
-    const result = await runStartWithStaleServerProbe(401, {
-      settings: {
-        BOT_PROVIDER: "anthropic",
-        ANTHROPIC_API_KEY: "synthetic-anthropic-key",
-      },
-      unavailableHealthPorts: [4200, 4201],
-    });
-    expect(result.exitCode).toBe(1);
-    expect(result.curlLog).not.toContain("http://localhost:4200/health");
-    expect(result.curlLog).toContain("http://localhost:4201/health");
-    expect(result.stdout).toContain("orbo-langgraph never became ready");
-    expect(result.stdout).not.toContain("Ready. http://localhost:3010");
-  });
+  test(
+    "Anthropic startup still fails if its managed LangGraph Bot is unavailable",
+    async () => {
+      const result = await runStartWithStaleServerProbe(401, {
+        settings: {
+          BOT_PROVIDER: "anthropic",
+          ANTHROPIC_API_KEY: "synthetic-anthropic-key",
+        },
+        unavailableHealthPorts: [4200, 4201],
+      });
+      expect(result.exitCode).toBe(1);
+      expect(result.curlLog).not.toContain("http://localhost:4200/health");
+      expect(result.curlLog).toContain("http://localhost:4201/health");
+      expect(result.stdout).toContain("orbo-langgraph never became ready");
+      expect(result.stdout).not.toContain("Ready. http://localhost:3010");
+    },
+    RUN_TIMEOUT_MS,
+  );
 });

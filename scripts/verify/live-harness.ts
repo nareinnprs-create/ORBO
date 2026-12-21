@@ -14,15 +14,18 @@
  *
  * Exit code is 0 only when every scenario passed. Writes nothing to the repository.
  */
-import { type ChildProcess, spawn } from "node:child_process";
-import { randomBytes, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
-import { type MockProvider, startMockProviders } from "./mock-providers";
+import { randomUUID } from "node:crypto";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import {
+  installMockFetchRewrites,
+  makeSqlTag,
+  ROOT,
+  SERVER_DIR,
+  startLocalServer,
+} from "./local-server";
+import type { MockProvider } from "./mock-providers";
 
-const ROOT = resolve(import.meta.dir, "..", "..");
-const SERVER_DIR = join(ROOT, "server");
 const TEST_DATABASE_URL = process.env.TEST_DATABASE_URL?.trim();
 if (!TEST_DATABASE_URL) {
   console.error(
@@ -40,253 +43,36 @@ const option = (name: string) => {
 const only = option("--only");
 const keepSchema = flag("--keep");
 
-const SCHEMA = `orbo_live_${Date.now().toString(36)}_${randomBytes(3).toString("hex")}`;
-const KEY_ENCRYPTION_KEY = randomBytes(32).toString("base64");
-const _BETTER_AUTH_SECRET = randomBytes(32).toString("base64");
-const VOICE_API_KEY = "mock-voice-key";
-const TTS_API_KEY = "mock-tts-key";
-const TWILIO_SID = "AC_MOCK_ACCOUNT";
-const TWILIO_TOKEN = "mock-twilio-auth-token";
-const TWILIO_FROM = "+15550000001";
-const BROWSER_SECRET = "mock-browser-secret";
-const COMPOSIO_KEY = "mock-composio-key";
-const GMAIL_CLIENT_ID = "mock-google-client-id";
-const GMAIL_CLIENT_SECRET = "mock-google-client-secret";
-
-const mock: MockProvider = startMockProviders();
-
-const serverPort = 3101 + Math.floor(Math.random() * 400);
-const SERVER_URL = `http://127.0.0.1:${serverPort}`;
-const WS_URL = `ws://127.0.0.1:${serverPort}`;
-
-/** vendor hostnames the catalogue pins, rewritten to the mock server before the server boots. */
-const REWRITES: Array<[RegExp, string]> = [
-  [/^https:\/\/gmail\.googleapis\.com/i, mock.url],
-  [/^https:\/\/www\.googleapis\.com/i, mock.url],
-  [/^https:\/\/oauth2\.googleapis\.com/i, mock.url],
-  [/^https:\/\/accounts\.google\.com/i, mock.url],
-  [/^https:\/\/api\.twilio\.com/i, mock.url],
-];
+// Boot the mock providers and the real server against a fresh scratch schema; the scenarios below
+// are the harness-specific half, the boot lives in local-server.ts and is shared with the smoke
+// journey.
+let local: Awaited<ReturnType<typeof startLocalServer>>;
+try {
+  local = await startLocalServer({
+    testDatabaseUrl: TEST_DATABASE_URL,
+    serverEntry: option("--server"),
+    keepSchema,
+    log: console.log,
+  });
+} catch (error) {
+  console.error(
+    `[live-harness] ${error instanceof Error ? error.message : String(error)}`,
+  );
+  process.exit(1);
+}
 
 const originalFetch = globalThis.fetch;
-function rewrite(input: RequestInfo | URL): string | RequestInfo | URL {
-  if (typeof input === "string") return rewriteString(input);
-  if (input instanceof URL) return rewriteString(input.href);
-  if (input instanceof Request) {
-    const next = rewriteString(input.url);
-    if (next === input.url) return input;
-    return new Request(next, input);
-  }
-  return input;
-}
-function rewriteString(url: string): string {
-  for (const [pattern, base] of REWRITES) {
-    if (pattern.test(url)) return url.replace(pattern, base);
-  }
-  return url;
-}
-globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) =>
-  originalFetch(rewrite(input), init)) as typeof fetch;
+installMockFetchRewrites(local.mock.url);
 
-const env: Record<string, string> = {
-  // Everything the server reads; nothing inherited from the developer's .env except PATH-like vars.
-  PATH: process.env.PATH ?? "",
-  HOME: process.env.HOME ?? process.env.USERPROFILE ?? "",
-  TMP: process.env.TMP ?? process.env.TEMP ?? "",
-  TEMP: process.env.TEMP ?? process.env.TMP ?? "",
-  NODE_ENV: "development",
-  PORT: String(serverPort),
-  SERVER_PORT: String(serverPort),
-  ORBO_SERVER_HOST: "127.0.0.1",
-  DATABASE_URL: `${TEST_DATABASE_URL}${TEST_DATABASE_URL.includes("?") ? "&" : "?"}options=-c%20search_path%3D${SCHEMA}%2Cpublic`,
-  KEY_ENCRYPTION_KEY,
-  // Single-user dev sign-in is only honoured when NO OAuth provider is configured: a provider
-  // always wins. The Google OAuth client is exercised by the config contract tests, not here.
-  ORBO_PUBLIC_URL: SERVER_URL,
-  TRUSTED_ORIGINS: "http://localhost:3010",
-  ORBO_INTELLIGENCE_API_URL: mock.url,
-  ORBO_INTELLIGENCE_GATEWAY_WS_URL: mock.url.replace(/^http/, "ws"),
-  ORBO_INTELLIGENCE_API_KEY: "mock-intelligence-key",
-  ORBO_SINGLE_USER: "true",
-  OPENAI_API_KEY: "mock-openai-key",
-  OPENAI_BASE_URL: `${mock.url}/v1`,
-  ORBO_OPENAI_API: "chat",
-  ORBO_TTS_API_KEY: TTS_API_KEY,
-  ORBO_TTS_BASE_URL: `${mock.url}/v1`,
-  ORBO_TTS_FORMAT: "mp3",
-  VOICE_PROVIDER: "openai-realtime",
-  VOICE_MODEL: "gpt-realtime",
-  VOICE_API_KEY,
-  TWILIO_ACCOUNT_SID: TWILIO_SID,
-  TWILIO_AUTH_TOKEN: TWILIO_TOKEN,
-  TWILIO_VOICE_FROM: TWILIO_FROM,
-  // The delivery provider block requires the full Twilio trio whenever one of its names is set.
-  TWILIO_FROM_NUMBER: "+15550000002",
-  TWILIO_VERIFY_SERVICE_SID: "VA_MOCK_VERIFY",
-  COMPOSIO_API_KEY: COMPOSIO_KEY,
-  COMPOSIO_BASE_URL: mock.url,
-  ORBO_BROWSER_URL: mock.url,
-  ORBO_HARNESS_MOCK_URL: mock.url,
-  BROWSER_SECRET,
-  TENANT_PACKAGE_DIR: join(ROOT, "examples", "orbo"),
-  ORBO_AGENT_STALL_TIMEOUT_MS: "60000",
-};
-
-// Vendor hosts the catalogue pins are rewritten inside the server process by `server-preboot.ts`
-// (the child's own `globalThis.fetch`); the parent's copy above is kept for the harness's own
-// calls (none of which reach a vendor directly) and as a fallback if a prebuilt server is used.
-
-// ---------------------------------------------------------------------------------------------
-// Scratch schema (psql via the pgvector container is not assumed; use Bun's postgres client)
-// ---------------------------------------------------------------------------------------------
-const { default: postgres } = await import(
-  join(SERVER_DIR, "node_modules", "postgres", "src", "index.js")
-);
-
-async function sqlTag<T = Record<string, unknown>>(
-  query: string,
-  params: unknown[] = [],
-): Promise<T[]> {
-  const client = postgres(TEST_DATABASE_URL as string, {
-    max: 1,
-    onnotice: () => {},
-    connect_timeout: 5,
-    idle_timeout: 5,
-  });
-  try {
-    // Every statement resolves against the scratch schema first, so a cast written as
-    // `'value'::credential_kind` names this run's enum type rather than `public`'s.
-    await client.unsafe(`set search_path to "${SCHEMA}", public`);
-    return (await client.unsafe(query, params as never[])) as unknown as T[];
-  } finally {
-    await client.end({ timeout: 1 });
-  }
-}
-
-async function migrateScratchSchema(): Promise<void> {
-  const schemaExists = await sqlTag<{ nspname: string }>(
-    "select nspname from pg_namespace where nspname = $1",
-    [SCHEMA],
-  );
-  if (!schemaExists[0]) {
-    await sqlTag(`create schema "${SCHEMA}"`);
-  }
-  // The scratch schema needs `vector`; an extension's schema cannot be changed, so it is
-  // installed into `public` (where pgvector's image already puts it) before the tables run.
-  const extension = await sqlTag<{ extnamespace: string }>(
-    "select n.nspname as extnamespace from pg_extension e join pg_namespace n on n.oid = e.extnamespace where e.extname = 'vector'",
-  );
-  if (!extension[0]) {
-    await sqlTag("create extension vector");
-  } else if (extension[0].extnamespace !== "public") {
-    throw new Error(
-      `pgvector is installed in schema "${extension[0].extnamespace}", not public. Drop and recreate the scratch database so pgvector lands in public (drop extension vector cascade; create extension vector).`,
-    );
-  }
-  const drizzleDir = join(SERVER_DIR, "drizzle");
-  const journalPath = join(drizzleDir, "meta", "_journal.json");
-  if (!existsSync(journalPath)) {
-    throw new Error(`Drizzle journal not found at ${journalPath}`);
-  }
-  const journal = JSON.parse(readFileSync(journalPath, "utf8")) as {
-    entries: Array<{ tag: string }>;
-  };
-  // Serialise with the shared advisory lock the migration runner uses so parallel runs do not race.
-  for (const entry of journal.entries) {
-    const file = join(drizzleDir, `${entry.tag}.sql`);
-    const sql = readFileSync(file, "utf8");
-    const statements = sql
-      .split("--> statement-breakpoint")
-      .map((s) => s.trim())
-      .filter(Boolean);
-    for (const raw of statements) {
-      // The collapsed schema names `public` explicitly on its enum types; fold those into the
-      // scratch schema so parallel runs never collide on the shared database's enum names.
-      const statement = raw.replaceAll('"public".', `"${SCHEMA}".`);
-      await sqlTag(`set search_path to "${SCHEMA}", public; ${statement}`);
-    }
-  }
-}
-
-async function dropScratchSchema(): Promise<void> {
-  await sqlTag(`drop schema if exists "${SCHEMA}" cascade`);
-}
-
-// ---------------------------------------------------------------------------------------------
-// Server child process
-// ---------------------------------------------------------------------------------------------
-let child: ChildProcess | undefined;
-let serverLog = "";
-const _logPath = join(tmpdir(), `orbo-live-harness-${SCHEMA}.log`);
-
-function startServer(): Promise<void> {
-  const entry =
-    option("--server") ?? join(import.meta.dir, "server-preboot.ts");
-  child = spawn(process.execPath, ["run", entry], {
-    cwd: SERVER_DIR,
-    env,
-    stdio: ["ignore", "pipe", "pipe"],
-    windowsHide: true,
-  });
-  const append = (chunk: Buffer) => {
-    serverLog += chunk.toString("utf8");
-    if (serverLog.length > 400_000) serverLog = serverLog.slice(-300_000);
-    if (process.env.ORBO_HARNESS_DEBUG) process.stderr.write(chunk);
-  };
-  child.stdout?.on("data", append);
-  child.stderr?.on("data", append);
-  return new Promise((resolveStart, rejectStart) => {
-    const started = Date.now();
-    let settled = false;
-    const fail = (reason: string) => {
-      if (settled) return;
-      settled = true;
-      rejectStart(
-        new Error(
-          `${reason}\n--- server log tail ---\n${serverLog.slice(-4000)}`,
-        ),
-      );
-    };
-    child?.on("exit", (code) => fail(`server exited early with code ${code}`));
-    const timer = setInterval(async () => {
-      if (settled) return;
-      try {
-        const response = await originalFetch(`${SERVER_URL}/health`, {
-          signal: AbortSignal.timeout(2000),
-        });
-        if (response.ok) {
-          settled = true;
-          clearInterval(timer);
-          resolveStart();
-        } else if (Date.now() - started > 120_000) {
-          fail(
-            `/health answered ${response.status} after 120s: ${await response.text()}`,
-          );
-        }
-      } catch {
-        if (Date.now() - started > 120_000)
-          fail("server did not answer /health within 120s");
-      }
-    }, 500);
-  });
-}
-
-async function stopServer(): Promise<void> {
-  if (!child || child.exitCode !== null) return;
-  child.kill("SIGTERM");
-  await new Promise<void>((resolveStop) => {
-    const timer = setTimeout(() => {
-      try {
-        child?.kill("SIGKILL");
-      } catch {}
-      resolveStop();
-    }, 8000);
-    child?.once("exit", () => {
-      clearTimeout(timer);
-      resolveStop();
-    });
-  });
-}
+const SCHEMA = local.schema;
+const KEY_ENCRYPTION_KEY = local.keyEncryptionKey;
+const TWILIO_TOKEN = "mock-twilio-auth-token";
+const GMAIL_CLIENT_ID = "mock-google-client-id";
+const GMAIL_CLIENT_SECRET = "mock-google-client-secret";
+const mock: MockProvider = local.mock;
+const SERVER_URL = local.url;
+const WS_URL = local.wsUrl;
+const sqlTag = makeSqlTag(TEST_DATABASE_URL, SCHEMA);
 
 // ---------------------------------------------------------------------------------------------
 // HTTP helpers
@@ -497,7 +283,7 @@ const scenarios: Scenario[] = [
       if (!modelCalled()) {
         const paths = [...new Set(mock.requests.map((r) => r.path))].join(", ");
         throw new Error(
-          `the mocked model endpoint was never called; mock saw: ${paths}\nserver log tail:\n${serverLog.slice(-3000)}`,
+          `the mocked model endpoint was never called; mock saw: ${paths}\nserver log tail:\n${local.log().slice(-3000)}`,
         );
       }
       // The run driver runs in memory (`inMemory: true`): its AG-UI events are the transcript a
@@ -974,33 +760,6 @@ type Result = {
 };
 
 async function main(): Promise<number> {
-  console.log(
-    `[live-harness] scratch schema ${SCHEMA} on ${TEST_DATABASE_URL}`,
-  );
-  console.log(`[live-harness] mock providers at ${mock.url}`);
-  console.log(`[live-harness] server at ${SERVER_URL}`);
-
-  try {
-    await migrateScratchSchema();
-  } catch (error) {
-    console.error(
-      `[live-harness] migration failed: ${error instanceof Error ? error.message : String(error)}`,
-    );
-    await mock.stop();
-    return 1;
-  }
-
-  try {
-    await startServer();
-  } catch (error) {
-    console.error(
-      `[live-harness] server failed to boot: ${error instanceof Error ? error.message : String(error)}`,
-    );
-    await dropScratchSchema().catch(() => {});
-    await mock.stop();
-    return 1;
-  }
-
   // Prerequisites: a `--only` run still needs a Bot and channel, so the setup scenarios always run
   // first (silently when not selected) and their failures surface on whichever scenario needs them.
   const setup = scenarios.filter(
@@ -1045,15 +804,10 @@ async function main(): Promise<number> {
     }
   }
 
-  await stopServer();
+  await local.stop();
   if (keepSchema) {
     console.log(`[live-harness] keeping schema ${SCHEMA}`);
-  } else {
-    await dropScratchSchema().catch((error) =>
-      console.warn(`[live-harness] drop schema failed: ${error}`),
-    );
   }
-  await mock.stop();
 
   try {
     mkdirSync(join(ROOT, "artifacts", "verify"), { recursive: true });
@@ -1068,14 +822,14 @@ async function main(): Promise<number> {
     `\n[live-harness] ${results.length - failed.length}/${results.length} passed`,
   );
   if (failed.length > 0) {
-    console.log(`[live-harness] server log tail:\n${serverLog.slice(-3000)}`);
+    console.log(`[live-harness] server log tail:\n${local.log().slice(-3000)}`);
     return 1;
   }
   return 0;
 }
 
 // `bun` auto-loads the repository's `.env` into the parent too; the child gets only the explicit
-// env above, so a developer's real vendor keys can never reach the mocked server.
+// env in local-server.ts, so a developer's real vendor keys can never reach the mocked server.
 process.exitCode = await main();
 // The mock server and any keep-alive handle must not hold the process open after the run.
 process.exit(process.exitCode);

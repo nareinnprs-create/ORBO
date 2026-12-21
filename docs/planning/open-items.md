@@ -27,6 +27,7 @@ CI pins bun 1.3.14 (local machine 1.4.4).
 
 ## 2. Needs owner keys / live environment
 
+- [x] **R5** (mock-covered 10/10 by scripts/verify/live-harness.ts; real gateway still key-only)
 - [ ] **R5** Live Intelligence gateway: confirm transcript persistence on the run path with the in-memory driver (`copilot-layer/run-driver.ts`); currently only exercised against a fake Phoenix socket.
 - [ ] **R6** Live WebRTC/Realtime voice call; live Google OAuth consent + Gmail/Calendar refresh; live Composio (keyless path fails loudly as designed).
 - [ ] **R7** EAS/device mobile verification. `expo-doctor` 18/20: duplicate `expo-font` (55.0.8 nested vs 57.0.4), patch mismatches `expo` ~55.0.32 vs 55.0.31 and `expo-dev-client` ~55.0.41 vs 55.0.40 (lockfile-touching, left).

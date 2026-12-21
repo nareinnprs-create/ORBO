@@ -13,13 +13,13 @@ import {
 /**
  * A Bot's session cookies surviving the pod going away.
  *
- * The rules run everywhere. The browser half is asked for by name, like follows-popup.test.ts,
- * because it launches a real Chromium the machine running `bun test` is not required to have:
+ * Runs by default. The browser half launches a real Chromium, so a machine without Playwright or its
+ * browser fails loudly with the install command rather than skipping:
  *
- *   cd agent-orbo-computer && bunx playwright install chromium
- *   ORBO_COMPUTER_BROWSER=1 bun test tests/session-cookies.test.ts
+ *   cd agent-orbo-computer && bun install && bunx playwright install chromium
  */
-const asked = process.env.ORBO_COMPUTER_BROWSER === "1";
+import { requireChromium } from "./browser-required";
+
 const LAUNCH_TIMEOUT_MS = 120_000;
 
 const cookie = (overrides: Partial<Cookie>): Cookie => ({
@@ -90,11 +90,16 @@ afterAll(() => {
   site.stop(true);
 });
 
-describe.skipIf(!asked)("a session cookie across a restart", () => {
+describe("a session cookie across a restart", () => {
   test(
     "comes back after the browser is stopped and started again, and after shutdown",
     async () => {
-      const { createProfiles } = await import("../src/profiles");
+      await requireChromium();
+      // Fresh specifier: Bun shares one module registry across every test file in a run, so a bare
+      // `../src/profiles` would pin this module to an earlier file's environment.
+      const { createProfiles } = await import(
+        `../src/profiles?session-cookies=${Date.now()}`
+      );
       const root = await mkdtemp(join(tmpdir(), "orbo-profiles-"));
       const bot = "session-cookie-test";
       const sent = async (profiles: ReturnType<typeof createProfiles>) => {
@@ -112,7 +117,12 @@ describe.skipIf(!asked)("a session cookie across a restart", () => {
         // The stop and idle path.
         await first.stop(bot);
         const file = join(root, bot, SESSION_COOKIES_FILE);
-        expect((await stat(file)).mode & 0o777).toBe(0o600);
+        const info = await stat(file);
+        expect(info.isFile()).toBe(true);
+        // POSIX honours the owner-only mode the keeper writes. NTFS has no POSIX mode bits (node
+        // reports 0o666 there), so on Windows the assertion is that the file exists and is readable
+        // by its owner rather than a mode check that can never hold.
+        if (process.platform !== "win32") expect(info.mode & 0o777).toBe(0o600);
         const saved = await readFile(file, "utf8");
         expect(saved).toContain("session_sid");
         // Only the session cookie: the persistent one is the profile's to keep.
@@ -150,7 +160,10 @@ describe.skipIf(!asked)("a session cookie across a restart", () => {
   test(
     "a Bot never receives another Bot's session cookie",
     async () => {
-      const { createProfiles } = await import("../src/profiles");
+      await requireChromium();
+      const { createProfiles } = await import(
+        `../src/profiles?session-cookies-isolation=${Date.now()}`
+      );
       const root = await mkdtemp(join(tmpdir(), "orbo-profiles-"));
       const profiles = createProfiles(root, () => undefined);
       try {

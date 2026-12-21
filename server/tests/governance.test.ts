@@ -147,16 +147,35 @@ describe("backup script (D7)", () => {
   });
 
   // Windows CI runners carry no bash (the inbox bash.exe is a WSL stub, not a shell that runs a
-  // script), and a host without bash cannot run this check; POSIX platforms run it.
-  test.skipIf(process.platform === "win32")(
-    "script passes bash -n syntax check",
-    () => {
+  // script), so the POSIX-only `bash -n` half is guarded by the platform rather than skipped:
+  // the cross-platform checks below always run and cover the same parse surface (LF-only text,
+  // a bash shebang, strict mode, balanced control structures).
+  test("script is LF-only bash with balanced control structures, and passes bash -n where bash exists", () => {
+    const path = fileURLToPath(
+      new URL("../../scripts/backup.sh", import.meta.url),
+    );
+    const bytes = readFileSync(path);
+    const script = bytes.toString("utf8");
+    expect(script.startsWith("#!/usr/bin/env bash\n")).toBe(true);
+    expect(bytes.includes(0x0d)).toBe(false);
+    expect(script).toContain("set -euo pipefail");
+
+    const count = (pattern: RegExp) => (script.match(pattern) ?? []).length;
+    expect(count(/^\s*if\b/gm)).toBe(count(/^\s*fi\b/gm));
+    expect(count(/^\s*case\b/gm)).toBe(count(/^\s*esac\b/gm));
+    expect(count(/(?:^|;)\s*do\s*$/gm)).toBe(count(/^\s*done\b/gm));
+
+    // The Windows inbox bash.exe is a WSL stub that hangs on -c; only a POSIX host runs this.
+    if (process.platform !== "win32") {
       const bash = Bun.which("bash");
-      if (!bash) return;
-      const result = Bun.spawnSync([bash, "-n", "scripts/backup.sh"], {
-        cwd: fileURLToPath(new URL("../..", import.meta.url)),
-      });
+      expect(bash).toBeTruthy();
+      const result = Bun.spawnSync(
+        [bash as string, "-n", "scripts/backup.sh"],
+        {
+          cwd: fileURLToPath(new URL("../..", import.meta.url)),
+        },
+      );
       expect(result.exitCode).toBe(0);
-    },
-  );
+    }
+  });
 });

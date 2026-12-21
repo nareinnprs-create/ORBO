@@ -105,11 +105,12 @@ jobs:
       - run: npm ci --prefix mobile --ignore-scripts
       - run: npm run --prefix mobile typecheck
 
-  # The orbo-computer tests that launch a real Chromium. They are asked for by name because a
-  # machine running `bun test` is not required to have a browser, and these are the only tests that
-  # would catch a password reaching the snapshot a model reads, a session cookie lost on restart, or
-  # WebRTC leaving around the egress filter. The browser is the one the computer image installs,
-  # pinned by orbo-computer's own lockfile.
+  # The orbo-computer browser suites also run inside the `test` matrix (the root `bun test`
+  # discovers `agent-orbo-computer/tests/*.test.ts`), and they run unconditionally: a machine
+  # without Playwright or its Chromium fails with the install command instead of skipping. The
+  # browser is the one the computer image installs, pinned by orbo-computer's own lockfile. This
+  # job keeps the browser suites as their own check; the env vars are harmless (the tests no
+  # longer read them).
   computer-browser:
     name: computer (real browser)
     runs-on: ubuntu-latest
@@ -125,9 +126,16 @@ jobs:
         working-directory: agent-orbo-computer
       - run: bunx playwright install --with-deps chromium
         working-directory: agent-orbo-computer
+      # The 12 real-browser suites (the root `test` matrix discovers these too). They need a display
+      # on Linux: `--with-deps` installs Xvfb, and the runner has no X display of its own. The env
+      # vars are harmless; the tests run without any gate.
       - run: >-
-          bun test tests/sign-in.test.ts tests/session-cookies.test.ts tests/follows-popup.test.ts
-          tests/demonstration-live.test.ts tests/webrtc-proxy.test.ts
+          xvfb-run -a bun test tests/live-screen.test.ts tests/reset-run.test.ts
+          tests/browser-close-announcement.test.ts tests/sign-in.test.ts
+          tests/session-cookies.test.ts tests/follows-popup.test.ts tests/webrtc-proxy.test.ts
+          tests/control-http.test.ts tests/file-download-http.test.ts
+          tests/demonstration-live.test.ts tests/headed-browser.test.ts
+          tests/profile-launch-options.test.ts
         working-directory: agent-orbo-computer
         env:
           ORBO_COMPUTER_BROWSER: '1'
@@ -334,6 +342,18 @@ jobs:
       # pinned by the desktop lockfile rather than the root one.
       - run: bun install --frozen-lockfile
         working-directory: desktop
+      # Same for the computer: root test discovery runs its browser suites, which need Playwright
+      # from its own lockfile and a real Chromium download. The tests run by default (no env gate).
+      # On Linux `--with-deps` pulls the Chromium system libraries and Xvfb (the headed test needs a
+      # display); macOS and Windows install Chromium only and use the runner's desktop session.
+      - run: bun install --frozen-lockfile
+        working-directory: agent-orbo-computer
+      - run: bunx playwright install --with-deps chromium
+        if: runner.os == 'Linux'
+        working-directory: agent-orbo-computer
+      - run: bunx playwright install chromium
+        if: runner.os != 'Linux'
+        working-directory: agent-orbo-computer
       # Not the db:migrate script: that one loads ../.env, which does not exist in CI. DATABASE_URL
       # comes from the job env instead, which drizzle.config.ts already reads.
       - run: bunx drizzle-kit migrate --config=drizzle.config.ts
@@ -343,7 +363,12 @@ jobs:
       - run: python -m pip install --requirement agent-orbo-langgraph-agui/requirements.txt
       # A passing job must include the expected test floor. Import-time failures can otherwise skip
       # files before their tests are registered.
+      # Linux has no display on the runner and headed-browser.test.ts starts a headed Chromium; the
+      # suite runs under a virtual X display (xvfb-run). macOS and Windows have a desktop session.
+      - run: xvfb-run -a bun run test:ci
+        if: runner.os == 'Linux'
       - run: bun run test:ci
+        if: runner.os != 'Linux'
       # The deterministic eval sample suites (G48). No model key: the candidate is scripted and the
       # runner exits 0 unless --fail-below is passed, so this only proves the harness still runs.
       - name: Eval sample suites

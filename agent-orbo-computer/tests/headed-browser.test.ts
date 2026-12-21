@@ -7,14 +7,17 @@ import { join } from "node:path";
 /**
  * The optional full browser, driven as the container drives it.
  *
- * Asked for explicitly because it needs a virtual display and a real Chromium:
+ * Runs by default. It needs a real Chromium, so a machine without Playwright or its browser fails
+ * loudly with the install command rather than skipping:
  *
- *   ORBO_HEADED_BROWSER=1 bun test tests/headed-browser.test.ts
+ *   cd agent-orbo-computer && bun install && bunx playwright install chromium
  *
- * The computer starts and owns Xvfb itself. Wrapping this command in xvfb-run would hide display
- * allocation bugs by giving Chromium a second display it does not own.
+ * The computer starts and owns Xvfb itself on Linux. Wrapping this command in xvfb-run would hide
+ * display allocation bugs by giving Chromium a second display it does not own. On Windows and macOS
+ * the desktop session provides the display.
  */
-const asked = process.env.ORBO_HEADED_BROWSER === "1";
+import { requireChromium } from "./browser-required";
+
 const TOKEN = "headed-browser-test-token";
 const BOT = "headed-browser";
 
@@ -63,7 +66,7 @@ function api(path: string, init?: RequestInit) {
 }
 
 beforeAll(async () => {
-  if (!asked) return;
+  await requireChromium();
   root = await mkdtemp(join(tmpdir(), "agent-computer-headed-"));
   const port = await freePort();
   base = `http://127.0.0.1:${port}`;
@@ -79,13 +82,12 @@ beforeAll(async () => {
 }, 60_000);
 
 afterAll(async () => {
-  if (!asked) return;
   await api("/computers/stop", { method: "POST" }).catch(() => undefined);
   site.stop(true);
   await rm(root, { recursive: true, force: true });
 }, 30_000);
 
-describe.skipIf(!asked)("a browser a person can take over", () => {
+describe("a browser a person can take over", () => {
   test("is full Chromium rather than the headless shell", async () => {
     const navigated = await api("/navigate", {
       method: "POST",

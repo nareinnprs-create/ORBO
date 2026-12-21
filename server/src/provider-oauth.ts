@@ -11,6 +11,7 @@ import {
 } from "./desktop-connection-failure";
 import { googleRequest, googleResponse } from "./google-oauth-transport";
 import {
+  type CredentialLockSeam,
   CredentialLockUnavailable,
   lockProviderCredentials,
 } from "./provider-oauth-lock";
@@ -34,6 +35,16 @@ type Fetch = (
   init?: RequestInit,
 ) => Promise<Response>;
 export type ModelProviderProxy = (request: Request) => Promise<Response>;
+
+/**
+ * The two filesystem calls the credential reader makes, injectable so a test can exercise the
+ * symlink refusal (ELOOP from O_NOFOLLOW, or a non-file lstat on Windows) where the host will not
+ * create a real symbolic link.
+ */
+export type CredentialReadSeam = {
+  lstat?: typeof lstat;
+  open?: typeof open;
+};
 
 const schema = z.object({
   version: z.literal(1),
@@ -61,16 +72,22 @@ const providers = {
 
 class SignInRequired extends Error {}
 
-async function readRecord(file: string): Promise<ModelOAuthRecord> {
+async function readRecord(
+  file: string,
+  seam: CredentialReadSeam = {},
+): Promise<ModelOAuthRecord> {
   // Windows ignores O_NOFOLLOW. Bind its no-follow path metadata to the opened
   // handle before reading bytes, so a replacement between lstat/open is refused.
   const before =
     process.platform === "win32"
-      ? await lstat(file, { bigint: true })
+      ? await (seam.lstat ?? lstat)(file, { bigint: true })
       : undefined;
   if (before && (!before.isFile() || before.ino === 0n))
     throw new Error("The private model credential path is not valid.");
-  const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW);
+  const handle = await (seam.open ?? open)(
+    file,
+    constants.O_RDONLY | constants.O_NOFOLLOW,
+  );
   try {
     const info = await handle.stat({ bigint: true });
     if (before && (before.dev !== info.dev || before.ino !== info.ino))
@@ -101,10 +118,11 @@ async function persistRotation(
   file: string,
   previous: ModelOAuthRecord,
   next: ModelOAuthRecord,
+  seam: CredentialReadSeam = {},
 ): Promise<void> {
   const temporary = `${file}.${randomUUID()}.tmp`;
   try {
-    const current = await readRecord(file);
+    const current = await readRecord(file, seam);
     if (
       current.sessionId !== previous.sessionId ||
       current.refreshToken !== previous.refreshToken
@@ -135,7 +153,11 @@ function refused(status: number, error: string): Response {
 /** One host-server instance owns refresh; agents use only its separate local bearer. */
 export function createProviderOAuthProxy(
   file: string,
-  options: { fetch?: Fetch } = {},
+  options: {
+    fetch?: Fetch;
+    fs?: CredentialReadSeam;
+    lock?: CredentialLockSeam;
+  } = {},
 ): ModelProviderProxy {
   if (!isAbsolute(file))
     throw new Error("The model OAuth file must be absolute.");
@@ -148,9 +170,9 @@ export function createProviderOAuthProxy(
     const pending = refreshes.get(previous.sessionId);
     if (pending) return pending;
     const work = (async () => {
-      const unlock = await lockProviderCredentials(file);
+      const unlock = await lockProviderCredentials(file, options.lock);
       try {
-        const current = await readRecord(file);
+        const current = await readRecord(file, options.fs);
         if (current.sessionId !== previous.sessionId)
           throw new SignInRequired("The model sign-in changed.");
         // A concurrent request may have already rotated the token that received a 401.
@@ -198,7 +220,7 @@ export function createProviderOAuthProxy(
           expiresAt: Date.now() + (tokens.expires_in ?? 3600) * 1000,
         };
         // Do not use a rotated pair until it is durable; a failed save requires sign-in again.
-        await persistRotation(file, current, next);
+        await persistRotation(file, current, next, options.fs);
         return next;
       } finally {
         await unlock();
@@ -215,7 +237,7 @@ export function createProviderOAuthProxy(
   return async (request) => {
     let current: ModelOAuthRecord;
     try {
-      current = await readRecord(file);
+      current = await readRecord(file, options.fs);
     } catch {
       return refused(
         503,

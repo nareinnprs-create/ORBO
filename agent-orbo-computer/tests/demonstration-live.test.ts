@@ -3,7 +3,8 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const asked = process.env.ORBO_DEMONSTRATION_LIVE === "1";
+import { requireChromium } from "./browser-required";
+
 const token = "demonstration-fixture-token";
 const botId = "demonstration-fixture";
 const recordingId = "11111111-1111-1111-1111-111111111111";
@@ -27,7 +28,7 @@ async function api(path: string, input?: unknown) {
   return response.json();
 }
 beforeAll(async () => {
-  if (!asked) return;
+  await requireChromium();
   root = await mkdtemp(join(tmpdir(), "demonstration-fixture-"));
   const probe = Bun.serve({
     hostname: "127.0.0.1",
@@ -70,7 +71,6 @@ beforeAll(async () => {
   }
 }, 15000);
 afterAll(async () => {
-  if (!asked) return;
   if (child?.exitCode === null) {
     try {
       await api("/computers/stop", {});
@@ -82,7 +82,7 @@ afterAll(async () => {
   site?.stop(true);
   if (root) await rm(root, { recursive: true, force: true });
 }, 15000);
-describe.skipIf(!asked)("real human live-screen demonstration", () => {
+describe("real human live-screen demonstration", () => {
   test("successful browser input emits accessible steps without the secret value", async () => {
     const html =
       '<label>Password<input type="password" autofocus></label><output>empty</output><script>document.querySelector("input").addEventListener("input",e=>document.querySelector("output").textContent="characters:"+e.target.value.length)</script>';
@@ -144,5 +144,5 @@ describe.skipIf(!asked)("real human live-screen demonstration", () => {
     } finally {
       socket.close();
     }
-  }, 20000);
+  }, 40_000);
 });

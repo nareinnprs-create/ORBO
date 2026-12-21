@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -9,9 +9,11 @@ import {
   WorkspaceFileTooLargeError,
   WorkspacePathError,
 } from "../src/workspace";
+import { type LinkMaker, linkMaker } from "./workspace-links";
 
 let root: string;
 let outside: string;
+let maker: LinkMaker;
 
 beforeEach(async () => {
   const base = await mkdtemp(join(tmpdir(), "orbo-workspace-download-"));
@@ -20,6 +22,7 @@ beforeEach(async () => {
   await mkdir(root, { recursive: true });
   await mkdir(outside, { recursive: true });
   await writeFile(join(outside, "secret.txt"), "a private key", "utf8");
+  maker = await linkMaker();
 });
 
 afterEach(async () => {
@@ -27,27 +30,8 @@ afterEach(async () => {
 });
 
 function workspace() {
-  return createWorkspace(root);
+  return createWorkspace(root, undefined, maker.links);
 }
-
-// Symlink creation on Windows needs SeCreateSymbolicLinkPrivilege (Developer Mode or elevation) and
-// fails with EPERM without it. Probe once with a real link so the symlink cases skip only where the
-// platform cannot create one, and still run wherever links are available.
-async function canCreateSymlinks() {
-  if (process.platform !== "win32") return true;
-  const probe = await mkdtemp(join(tmpdir(), "orbo-symlink-probe-"));
-  try {
-    await symlink(join(probe, "target"), join(probe, "link"));
-    return true;
-  } catch {
-    return false;
-  } finally {
-    await rm(probe, { recursive: true, force: true });
-  }
-}
-const symlinkSkip = (await canCreateSymlinks())
-  ? false
-  : "POSIX symlinks: Windows needs Developer Mode or elevation to create one";
 
 async function downloadedBytes(body: Blob) {
   return Buffer.from(await new Response(body).arrayBuffer());
@@ -97,29 +81,23 @@ describe("downloading files from the workspace", () => {
     );
   });
 
-  test.skipIf(symlinkSkip)(
-    "refuses a symlink that escapes the workspace",
-    async () => {
-      await symlink(join(outside, "secret.txt"), join(root, "leak.bin"));
+  test("refuses a symlink that escapes the workspace", async () => {
+    await maker.link(join(outside, "secret.txt"), join(root, "leak.bin"));
 
-      await expect(workspace().download("leak.bin")).rejects.toThrow(
-        WorkspacePathError,
-      );
-    },
-  );
+    await expect(workspace().download("leak.bin")).rejects.toThrow(
+      WorkspacePathError,
+    );
+  });
 
-  test.skipIf(symlinkSkip)(
-    "allows a symlink that still points inside the workspace",
-    async () => {
-      await writeFile(join(root, "real.bin"), "inside");
-      await symlink(join(root, "real.bin"), join(root, "alias.bin"));
+  test("allows a symlink that still points inside the workspace", async () => {
+    await writeFile(join(root, "real.bin"), "inside");
+    await maker.link(join(root, "real.bin"), join(root, "alias.bin"));
 
-      const download = await workspace().download("alias.bin");
-      expect((await downloadedBytes(download.body)).toString("utf8")).toBe(
-        "inside",
-      );
-    },
-  );
+    const download = await workspace().download("alias.bin");
+    expect((await downloadedBytes(download.body)).toString("utf8")).toBe(
+      "inside",
+    );
+  });
 
   test("refuses parent traversal and absolute paths", async () => {
     await expect(workspace().download("../outside/secret.txt")).rejects.toThrow(

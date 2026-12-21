@@ -4,14 +4,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 /**
- * Asked for by name, like the deployment journey at the repository root: it launches a real Chromium,
- * which the machine running `bun test` is not required to have. The import is inside the test rather
- * than at the top of the file for the same reason.
+ * Runs by default. It launches a real Chromium, so a machine without Playwright or its browser fails
+ * loudly with the install command rather than skipping:
  *
- *   cd agent-orbo-computer && bunx playwright install chromium
- *   ORBO_COMPUTER_BROWSER=1 bun test tests/follows-popup.test.ts
+ *   cd agent-orbo-computer && bun install && bunx playwright install chromium
  */
-const asked = process.env.ORBO_COMPUTER_BROWSER === "1";
+import { requireChromium } from "./browser-required";
+
 const LAUNCH_TIMEOUT_MS = 120_000;
 
 const html = (title: string, body: string) =>
@@ -44,11 +43,17 @@ async function settle(read: () => Promise<string>, wanted: string) {
   }
 }
 
-describe.skipIf(!asked)("the page a Bot is on", () => {
+describe("the page a Bot is on", () => {
   test(
     "follows a window the site opens, and comes back when it closes",
     async () => {
-      const { createProfiles } = await import("../src/profiles");
+      await requireChromium();
+      // Fresh specifier: Bun shares one module registry across every test file in a run, so a bare
+      // `../src/profiles` would pin this module to whatever environment an earlier file loaded it
+      // with and leak that mode into the files that run after this one.
+      const { createProfiles } = await import(
+        `../src/profiles?follows-popup=${Date.now()}`
+      );
       const root = await mkdtemp(join(tmpdir(), "orbo-profiles-"));
       const profiles = createProfiles(root);
       const bot = "popup-test";

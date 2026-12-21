@@ -1,6 +1,5 @@
-import { describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { Socket } from "node:net";
 import { eq, inArray } from "drizzle-orm";
 import type { MiddlewareHandler } from "hono";
 import { Hono } from "hono";
@@ -19,13 +18,13 @@ import {
   type NotificationStore,
 } from "../src/notifications/routes";
 import { TEST_POOL, testDatabaseUrl } from "./support/database";
+import { startScratchPostgres } from "./support/scratch-postgres";
 
 /**
  * Standalone notifications (W0 D9:A): list own rows, newest first.
  *
- * In-memory fakes only for the route contract: no live database (Docker is down) and
- * no leaking `mock.module`. The one Postgres-backed suite below stays skipped without
- * a reachable test database.
+ * In-memory fakes for the route contract and no leaking `mock.module`; the Postgres-backed
+ * suite below runs against TEST_DATABASE_URL or a scratch pgvector container.
  */
 
 const actor = {
@@ -303,53 +302,12 @@ describe("notification cursor", () => {
   });
 });
 
-// Requires live Postgres via Docker/CI — skipped cleanly without one.
-function canConnect(
-  host: string,
-  port: number,
-  timeoutMs: number,
-): Promise<boolean> {
-  return new Promise((resolve) => {
-    const socket = new Socket();
-    let settled = false;
-    const done = (ok: boolean) => {
-      if (settled) return;
-      settled = true;
-      socket.destroy();
-      resolve(ok);
-    };
-    socket.setTimeout(timeoutMs);
-    socket.once("connect", () => done(true));
-    socket.once("timeout", () => done(false));
-    socket.once("error", () => done(false));
-    socket.connect(port, host);
-  });
-}
+// A reachable TEST_DATABASE_URL is used as-is; otherwise a scratch pgvector container is started
+// and migrated, so the suite runs on a default checkout and fails loudly when neither is possible.
+const scratch = await startScratchPostgres();
+process.env.TEST_DATABASE_URL = scratch.url;
 
-let cachedUrl: string | null = null;
-try {
-  cachedUrl = testDatabaseUrl();
-} catch {
-  // No test database configured: the suite below stays skipped.
-  cachedUrl = null;
-}
-
-let livePostgres = false;
-if (cachedUrl) {
-  try {
-    const url = new URL(cachedUrl);
-    livePostgres = await canConnect(
-      url.hostname || "localhost",
-      url.port ? Number(url.port) : 5432,
-      2_000,
-    );
-  } catch {
-    // Unparseable test URL: the suite below stays skipped.
-    livePostgres = false;
-  }
-}
-
-describe.skipIf(!livePostgres)("notification store (Postgres)", () => {
+describe("notification store (Postgres)", () => {
   let database: Database;
   const prefix = `notifications-${randomUUID()}`;
   const owner = `${prefix}-owner`;
@@ -434,6 +392,10 @@ describe.skipIf(!livePostgres)("notification store (Postgres)", () => {
         .where(inArray(notifications.ownerUserId, [owner, stranger]));
       await database.delete(tasks).where(eq(tasks.id, taskId));
       await database.delete(users).where(inArray(users.id, [owner, stranger]));
+      await database.$client.end({ timeout: 5 });
     }
+  });
+  afterAll(async () => {
+    await scratch.stop();
   });
 });
