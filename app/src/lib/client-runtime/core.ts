@@ -13,7 +13,15 @@
  * protocol package D2 keeps).
  */
 
-import { randomUUID } from "node:crypto";
+/**
+ * Browser-safe UUID: `crypto.randomUUID` exists in every browser this app targets (secure
+ * contexts, localhost included); the previous `node:crypto` import was externalized by Vite in
+ * the browser build and broke every page that loaded the client runtime.
+ */
+function randomUUID(): string {
+  return globalThis.crypto.randomUUID();
+}
+
 import type {
   BaseEvent,
   Message,
